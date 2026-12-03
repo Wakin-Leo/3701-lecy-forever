@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.DailyDigest" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#1f3a5f</item>
+        <item name="colorPrimaryDark">#1f3a5f</item>
+        <item name="colorAccent">#1f3a5f</item>
+        <item name="android:statusBarColor">#1f3a5f</item>
+        <item name="android:windowBackground">#f6f3ec</item>
+    </style>
+</resources>

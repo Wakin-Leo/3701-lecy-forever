@@ -117,8 +117,13 @@ def main():
                 return self.send_body(b'{"preview":true,"isolated":true}', head=head)
             target = (root / path).resolve()
             parts = path.replace("\\", "/").split("/")
-            allowed = path in {"index.html", "app.js", "styles.css", "journals.json", "site-config.json"} or (
+            allowed = path in {
+                "index.html", "app.js", "styles.css", "journals.json", "site-config.json",
+                "manifest.webmanifest", "sw.js",
+            } or (
                 path.startswith("data/") and target.is_relative_to(root / "data") and target.suffix == ".json"
+            ) or (
+                path.startswith("icons/") and target.is_relative_to(root / "icons") and target.suffix == ".png"
             )
             allowed = allowed and not any(part in {".", ".."} for part in parts)
             if not allowed or not target.is_relative_to(root) or not target.is_file():

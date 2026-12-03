@@ -2,9 +2,16 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1f3a5f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Daily Digest">
 <title>Academic Daily Digest</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='none' stroke='%231f3a5f' stroke-width='4'/%3E%3Ctext x='32' y='43' font-family='Georgia' font-size='30' fill='%231f3a5f' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -28,12 +35,10 @@
     <div class="wrap header-row">
       <h1 id="site-title">Academic Daily Digest</h1>
       <nav>
-        <a href="#home" data-route="home">入口</a>
         <a href="#latest" data-route="latest">最新</a>
         <a href="#archive" data-route="archive">回溯</a>
         <a href="#favs" data-route="favs">收藏</a>
         <a href="#notes" data-route="notes">笔记</a>
-        <a href="#bean" data-route="bean">罐头</a>
         <a href="#admin" data-route="admin">期刊管理</a>
       </nav>
     </div>
@@ -41,19 +46,6 @@
   </header>
 
   <main class="wrap">
-    <section id="view-home" hidden>
-      <div class="home-buttons">
-        <a class="big-btn" href="#latest">
-          <span class="bb-title">Academic Daily Digest</span>
-          <span class="bb-sub">期刊题录 · 每日更新</span>
-        </a>
-        <a class="big-btn bean" href="#bean">
-          <span class="bb-title">小黄豆罐头</span>
-          <span class="bb-sub">日志 · 纪念日 · 作品</span>
-        </a>
-      </div>
-    </section>
-
     <section id="view-latest" hidden>
       <div class="toolbar">
         <input type="search" id="search" placeholder="输入后点「搜索」或「语义搜索」，或按回车">
@@ -99,68 +91,13 @@
       <div id="notes-list"></div>
     </section>
 
-    <section id="view-bean" hidden>
-      <div class="bean-counter">
-        <div class="bc-num"><span id="bean-days">—</span><span class="bc-unit">天</span></div>
-        <div class="bc-label">自 2015 年 11 月 10 日起</div>
-      </div>
-
-      <div class="admin-block">
-        <h3>纪念日</h3>
-        <div id="anni-list"></div>
-        <div class="row">
-          <input type="text" id="anni-name" placeholder="纪念日名称">
-          <input type="date" id="anni-date">
-        </div>
-        <div class="row anni-row">
-          <label class="oa-toggle"><input type="checkbox" id="anni-yearly" checked> 每年重复</label>
-          <button id="anni-add">添加纪念日</button>
-        </div>
-        <span id="anni-status" class="muted"></span>
-      </div>
-
-      <div class="admin-block">
-        <h3>作品</h3>
-        <div class="row">
-          <select id="work-type">
-            <option value="photo">照片</option>
-            <option value="art">画作</option>
-            <option value="text">文字</option>
-          </select>
-        </div>
-        <div id="work-file-row" class="row anni-row">
-          <input type="file" id="work-file" accept="image/*">
-        </div>
-        <div id="work-text-row" hidden>
-          <input type="text" id="work-title" class="work-title" placeholder="标题">
-          <textarea id="work-text" rows="5" placeholder="写点什么…"></textarea>
-        </div>
-        <div class="row anni-row">
-          <input type="text" id="work-caption" placeholder="一句话说明（可选）">
-          <button id="work-save" class="primary">上传</button>
-        </div>
-        <span id="work-status" class="muted"></span>
-        <div id="works-list" class="works-grid"></div>
-      </div>
-
-      <div id="diary" class="diary-block">
-        <h2>小黄豆罐头日志</h2>
-        <textarea id="diary-input" rows="3" placeholder="今天想往罐头里存点什么…"></textarea>
-        <div class="diary-actions">
-          <button id="diary-save" class="primary">存入罐头</button>
-          <span id="diary-status" class="muted"></span>
-        </div>
-        <div id="diary-list"></div>
-      </div>
-    </section>
-
     <section id="view-admin" hidden>
       <h2>期刊管理</h2>
       <p class="muted">增删期刊后点"保存到仓库"，系统会在下一次自动运行时完成抓取；新增期刊会自动回溯全部历史题录。</p>
 
       <div class="admin-block">
         <h3>GitHub 令牌</h3>
-        <p class="muted">令牌用于把期刊清单、收藏、笔记和日志写回仓库，只保存在您自己的浏览器里，不经过任何第三方。</p>
+        <p class="muted">令牌用于把期刊清单、收藏和笔记写回仓库，只保存在您自己的浏览器里，不经过任何第三方。</p>
         <details>
           <summary>如何创建一个令牌（约 1 分钟）</summary>
           <ol>
