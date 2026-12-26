@@ -109,6 +109,35 @@ class IndexRecovery(unittest.TestCase):
         with self.assertRaises(fetch.EmbeddingUnavailable):
             fetch.embed_batch(["Title"], "test-only")
 
+    def test_large_queue_preserves_shards_and_doi_on_partial_failure(self):
+        rows = [{"doi": f"10.test/old{i}", "d": f"{2000 + i // 73}-01-01",
+                 "t": f"old{i}"} for i in range(280)]
+        fetch.upsert_works("a", rows)
+        def vectors(texts, key):
+            if "old120" in texts:
+                raise fetch.EmbeddingUnavailable("HTTP 402")
+            return [[1.0] + [0.0] * (fetch.EMB_DIM - 1) for _ in texts]
+        with patch.object(fetch, "embed_batch", side_effect=vectors):
+            with self.assertRaises(fetch.EmbeddingUnavailable):
+                fetch.embed_journal("a", "test-only")
+        with patch.object(fetch, "embed_batch", side_effect=lambda ts, key: vectors(["ok"] * len(ts), key)):
+            self.assertEqual(fetch.embed_journal("a", "test-only"), 32)
+            self.assertEqual(fetch.embed_journal("a", "test-only"), 0)
+        for year in range(2000, 2004):
+            indexed = json.loads(Path(fetch.emb_path("a", str(year))).read_bytes())["items"]
+            self.assertEqual(set(indexed), {r["doi"] for r in rows if r["d"].startswith(str(year))})
+
+    def test_large_queue_rejects_credential_once_and_retries_only_transient_errors(self):
+        fetch.upsert_works("a", [{"doi": f"10.test/new{i}", "d": "2012-01-01", "t": "test"}
+                                 for i in range(200)])
+        self.service.side_effect = rejected()
+        with self.assertRaises(fetch.EmbeddingUnavailable):
+            fetch.embed_journal("a", "test-only")
+        self.assertEqual(self.service.call_count, 1)
+        self.service.side_effect = [urllib.error.HTTPError(fetch.EMB_URL, 429, "", {}, None), batch(1)]
+        self.assertEqual(len(fetch.embed_with_retry(["test"], "test-only")), 1)
+        self.assertEqual(self.service.call_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

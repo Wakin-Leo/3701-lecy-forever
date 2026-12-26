@@ -13,6 +13,7 @@ Data layout (repo root):
   data/index.json          manifest consumed by the site
   data/state.json          internal state (backfill progress)
 """
+import concurrent.futures
 import http.client
 import json
 import math
@@ -300,6 +301,7 @@ EMB_URL = "https://api.siliconflow.cn/v1/embeddings"
 EMB_MODEL = "BAAI/bge-m3"
 EMB_DIM = 1024
 EMB_BATCH = 32
+EMB_WORKERS = 16
 EMB_KEY = os.environ.get("SILICONFLOW_API_KEY", "").strip()
 
 
@@ -353,33 +355,81 @@ def quantize_b64(vec):
     return base64.b64encode(q.tobytes()).decode("ascii")
 
 
+def embed_with_retry(texts, key):
+    """Back off on temporary failures, never retry credentials or billing errors."""
+    for attempt in range(4):
+        try:
+            return embed_batch(texts, key)
+        except EmbeddingUnavailable as exc:
+            if attempt == 3 or str(exc) not in (
+                    "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+                    "TimeoutError", "URLError", "RemoteDisconnected"):
+                raise
+            time.sleep(4 * 2 ** attempt)
+
+
 def embed_journal(slug, key):
-    """Embed titles of all works of one journal that lack an embedding."""
+    """Fetch missing title vectors in bounded batches. One writer per shard."""
     jdir = os.path.join(DATA, slug)
     if not os.path.isdir(jdir):
         return 0
-    todo = {}  # year -> [(doi, title)]
+    todo, shards = [], {}
     for fn in sorted(os.listdir(jdir)):
         if not (fn.endswith(".json") and fn[:4].isdigit()):
             continue
         year = fn[:4]
-        have = set(load_json(emb_path(slug, year), {"items": {}})["items"])
-        for w in load_json(os.path.join(jdir, fn), []):
-            if w.get("doi") and w.get("t") and w["doi"] not in have:
-                todo.setdefault(year, []).append((w["doi"], w["t"]))
-    n = 0
-    for year, pairs in sorted(todo.items()):
         shard = load_json(emb_path(slug, year), {"dim": EMB_DIM, "items": {}})
-        for i in range(0, len(pairs), EMB_BATCH):
-            chunk = pairs[i:i + EMB_BATCH]
-            vecs = embed_batch([t for _, t in chunk], key)
-            for (doi, _), vec in zip(chunk, vecs):
-                if vec:
-                    shard["items"][doi] = quantize_b64(vec)
-                    n += 1
-            if any(vecs):
-                save_json(emb_path(slug, year), shard)
+        for w in load_json(os.path.join(jdir, fn), []):
+            if w.get("doi") and w.get("t") and w["doi"] not in shard["items"]:
+                shards[year] = shard
+                todo.append((year, w["doi"], w["t"]))
+    if not todo:
+        return 0
+    chunks = iter(todo[i:i + EMB_BATCH] for i in range(0, len(todo), EMB_BATCH))
+
+    def persist(chunk, vecs):
+        # Only the main thread updates files, even when batches share a year.
+        changed = set()
+        for (year, doi, _), vec in zip(chunk, vecs):
+            if vec:
+                shards[year]["items"][doi] = quantize_b64(vec)
+                changed.add(year)
+        for year in changed:
+            save_json(emb_path(slug, year), shards[year])
+        return sum(bool(v) for v in vecs)
+
+    # Check the service with a real first batch before allowing concurrent calls.
+    first = next(chunks)
+    n = persist(first, embed_with_retry([t for _, _, t in first], key))
+    if len(todo) <= 4 * EMB_BATCH:
+        for chunk in chunks:
             time.sleep(0.2)
+            n += persist(chunk, embed_with_retry([t for _, _, t in chunk], key))
+        return n
+    pending = {}
+    error = None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=EMB_WORKERS) as pool:
+        while True:
+            while not error and len(pending) < EMB_WORKERS:
+                chunk = next(chunks, None)
+                if chunk is None:
+                    break
+                pending[pool.submit(embed_with_retry, [t for _, _, t in chunk], key)] = chunk
+                time.sleep(0.075)
+            if not pending:
+                break
+            done, _ = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+            before = n
+            for future in done:
+                chunk = pending.pop(future)
+                try:
+                    n += persist(chunk, future.result())
+                except EmbeddingUnavailable as exc:
+                    error = error or exc
+            if n // 2000 != before // 2000:
+                print(f"[progress] {slug} {n}/{len(todo)}", flush=True)
+    if error:
+        raise error
     return n
 
 
