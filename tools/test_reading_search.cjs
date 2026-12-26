@@ -9,7 +9,7 @@ const source = fs.readFileSync(sourcePath, 'utf8');
 const marker = '  /* ---------- global event delegation ---------- */';
 assert.equal(source.split(marker).length, 2, 'Locate the application logic without booting the site');
 const instrumented = source.slice(0, source.indexOf(marker)) +
-  '\n globalThis.testApi = {S, runKeywordSearch, runSemantic, translateEntry, loadPersonalData, requireToken, saveRead, renderFavs, renderNotes};\n})();';
+  '\n globalThis.testApi = {S, runKeywordSearch, runSemantic, translateEntry, loadPersonalData, saveRecords, requireSync, saveRead, renderFavs, renderNotes};\n})();';
 const pause = () => new Promise(resolve => setTimeout(resolve, 2));
 const response = (data, status = 200) => ({ok: status < 400, status, json: async () => data});
 
@@ -73,28 +73,32 @@ test('a guest can open the site without reading or writing personal files', asyn
   h.api.renderFavs();
   h.api.renderNotes();
   h.api.saveRead();
-  assert.equal(h.api.requireToken(), false);
+  assert.equal(h.api.requireSync(), false);
   assert.match(h.node('fav-list').textContent, /站主/);
   assert.match(h.node('notes-list').textContent, /站主/);
   assert.deepEqual(h.calls, []);
 });
 
-test('an unrelated GitHub account cannot load the personal views', async () => {
-  const h = harness(() => response({id: 1}));
-  h.storage.set('gh_token', 'synthetic');
+test('an unverified owner cannot use the local sync route', async () => {
+  const h = harness(() => response({}, 403));
+  h.api.S.localSync = true;
   await h.api.loadPersonalData();
-  assert.equal(h.api.requireToken(), false);
-  assert.deepEqual(h.calls, [{url: 'https://api.github.com/user', method: 'GET'}]);
+  assert.equal(h.api.requireSync(), false);
+  assert.deepEqual(h.calls, [{url: 'http://127.0.0.1:18736/sync', method: 'POST'}]);
 });
 
-function ownerSession(broken) {
-  const h = harness(url => {
-    if (url === 'https://api.github.com/user') return response({id: 203160330});
-    if (broken && url.endsWith('/highlights.json')) return response({}, 503);
-    const data = url.endsWith('/read.json') ? {items: ['10.test/example']} : {categories: ['待读'], items: []};
-    return response({content: Buffer.from(JSON.stringify(data)).toString('base64')});
+function ownerSession(broken, save) {
+  const h = harness((url, opts) => {
+    assert.ok(!JSON.stringify(opts).includes('synthetic-credential'));
+    assert.equal(opts.credentials, 'omit');
+    if (url.endsWith('/save')) return save(JSON.parse(opts.body));
+    assert.equal(url, 'http://127.0.0.1:18736/sync');
+    return response({versions:{favs:'a',highlights:'b',read:'c',notes:'d',journals:'e'},
+      favs:{categories:['待读'],items:[]},highlights:broken ? null : {items:[]},
+      read:{items:['10.test/example']},journals:{journals:[]}});
   });
-  h.storage.set('gh_token', 'synthetic');
+  h.storage.set('gh_token','synthetic-credential');
+  h.api.S.localSync = true;
   return h;
 }
 
@@ -103,18 +107,51 @@ test('partial personal data never enables saving empty records', async () => {
   await h.api.loadPersonalData();
   h.api.saveRead();
   assert.equal(h.api.S.personal, 'error');
-  assert.equal(h.api.requireToken(), false);
-  assert.equal(h.calls.length, 4);
-  assert.ok(h.calls.every(c => c.method === 'GET'));
+  assert.equal(h.api.requireSync(), false);
+  assert.equal(h.calls.length, 1);
 });
 
-test('owner sync loads all three files and decodes Chinese categories', async () => {
+test('owner sync checks versioned data and decodes Chinese categories', async () => {
   const h = ownerSession(false);
   await h.api.loadPersonalData();
-  assert.equal(h.api.requireToken(), true);
+  assert.equal(h.api.requireSync(), true);
   assert.equal(h.api.S.favs.categories[0], '待读');
   assert.equal(h.api.S.read.items[0], '10.test/example');
-  assert.equal(h.calls.length, 4);
+  assert.equal(h.calls.length, 1);
+});
+
+test('pending changes use the previous successful version and no credentials', async () => {
+  const sent = [];
+  const h = ownerSession(false, body => {
+    sent.push(body);
+    return response({versions:{read:'rev'+sent.length}});
+  });
+  await h.api.loadPersonalData();
+  const first = h.api.saveRead();
+  h.api.S.read.items.push('10.test/two');
+  await Promise.all([first, h.api.saveRead()]);
+  assert.equal(sent[0].versions.read,'c');
+  assert.equal(sent[0].read.items.length,1);
+  assert.equal(sent[1].versions.read,'rev1');
+  assert.equal(sent[1].read.items.length,2);
+  assert.equal(h.api.S.versions.read,'rev2');
+  assert.ok(h.calls.every(c=>c.url.startsWith('http://127.0.0.1:18736/')));
+});
+
+test('external changes block overwrites and stop queued writes', async () => {
+  const h = ownerSession(false, () => response({},409));
+  await h.api.loadPersonalData();
+  await assert.rejects(h.api.saveRecords('highlights', {items:[]}, '# 摘要笔记\n'),/未覆盖/);
+  assert.equal(h.api.requireSync(),false);
+  await h.api.saveRead();
+  assert.equal(h.calls.length,2);
+});
+
+test('admin page does not handle GitHub credentials', () => {
+  const html = fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  assert.doesNotMatch(html,/gh-token|save-token|令牌|github_pat_|硅基流动|GPT-4\.1/i);
+  assert.doesNotMatch(source,/api\.github\.com|[gs]etItem\(["']gh_token|Authorization/);
+  assert.match(source,/removeItem\("gh_token"\)/);
 });
 
 function mockEmbedding(data) {

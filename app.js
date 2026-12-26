@@ -2,8 +2,6 @@
 (function () {
   "use strict";
 
-  var REPO = "Wakin-Leo/3701-lecy-forever";
-  var API = "https://api.github.com/repos/" + REPO + "/contents/";
   var RECENT_WINDOW_DAYS = 30;
   var PALETTE = ["#1f3a5f", "#8c2f39", "#2f6f4f", "#7a5c1e", "#5b3a8c",
                  "#a34a1f", "#1e6e7a", "#6d3b5e", "#45526b", "#3f6212"];
@@ -95,105 +93,103 @@
     }).catch(function () { return null; });
   }
 
-  // Reading the journal feed never depends on GitHub authentication. Only
-  // populate personal views after checking the saved token against the owner.
+  // Only the local service authenticates with GitHub. Never send a token from the page.
+  function localRequest(route, payload) {
+    return fetch(AI_HOST + route, {
+      method: "POST", mode: "cors", credentials: "omit", redirect: "error",
+      referrerPolicy: "no-referrer", targetAddressSpace: "loopback", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Digest": "3701-lecy-forever" },
+      body: JSON.stringify(payload)
+    });
+  }
+
   function loadPersonalData() {
-    if (!localStorage.getItem("gh_token")) return;
+    if (!S.localSync || S.personal === "ready") return Promise.resolve();
+    if (S.loadingSync) return S.loadingSync;
     S.personal = "loading";
-    return fetch("https://api.github.com/user", { headers: ghHeaders(), cache: "no-store" })
-      .then(function (res) {
-        if (!res.ok) throw new Error("GitHub authentication failed");
-        return res.json();
-      }).then(function (account) {
-        if (account.id !== 203160330) throw new Error("Different account");
-        return Promise.all(["favorites", "highlights", "read"].map(function (name) {
-          return ghGetFile("user/" + name + ".json").then(function (file) {
-            var value = file && decodeFile(file);
-            if (!value || !Array.isArray(value.items) ||
-                (name === "favorites" && !Array.isArray(value.categories))) {
-              throw new Error("Personal data unavailable");
-            }
-            return value;
-          });
-        }));
-      }).then(function (data) {
-        S.favs = data[0];
-        S.highlights = data[1];
-        S.read = data[2];
-        S.personal = "ready";
-      }).catch(function () {
-        S.personal = "error";
-      }).then(function () {
-        if (S.route === "favs" && S.personal !== "ready") renderFavs();
-        if (S.route === "notes") renderNotes();
-        if (S.personal !== "ready") return;
-        refreshFavUi();
-        document.querySelectorAll(".entry").forEach(function (entry) {
-          updateReadButton(entry, isRead(entry.dataset.doi));
-        });
-        if (S.unreadOnly && S.route === "latest" && S.mode === "browse" && !S.semActive) renderLatest();
-        if (S.unreadOnly && S.route === "archive") renderArchive();
+    $("sync-status").textContent = "正在同步个人记录…";
+    S.loadingSync = localRequest("sync", {}).then(function (r) {
+      if (!r.ok) throw new Error();
+      return r.json();
+    }).then(function (data) {
+      if (!["favs", "read", "highlights"].every(function (k) {
+        return data[k] && Array.isArray(data[k].items);
+      }) || !Array.isArray(data.favs.categories) || !data.journals ||
+          !Array.isArray(data.journals.journals) || !data.versions ||
+          !["favs","read","highlights","journals","notes"].every(function (k) {
+            return !!data.versions[k];
+          })) throw new Error();
+      S.favs = data.favs;
+      S.highlights = data.highlights;
+      S.read = data.read;
+      S.versions = data.versions;
+      S.journalsFile = data.journals;
+      S.personal = "ready";
+      $("sync-status").textContent = "收藏、笔记和已读记录已同步";
+      if (S.adminList) {
+        S.adminList = data.journals.journals.slice();
+        renderAdminTable();
+        $("commit-journals").disabled = false;
+        $("add-search").disabled = false;
+      }
+    }).catch(function () {
+      S.personal = "error";
+      $("sync-status").textContent = personalMessage();
+    }).then(function () {
+      S.loadingSync = null;
+      if (S.route === "favs" && S.personal !== "ready") renderFavs();
+      if (S.route === "notes") renderNotes();
+      if (S.personal !== "ready") return;
+      refreshFavUi();
+      document.querySelectorAll(".entry").forEach(function (entry) {
+        updateReadButton(entry, isRead(entry.dataset.doi));
       });
+      if (S.unreadOnly && S.route === "latest" && S.mode === "browse" && !S.semActive) renderLatest();
+      if (S.unreadOnly && S.route === "archive") renderArchive();
+    });
+    return S.loadingSync;
   }
 
   function personalMessage() {
     if (S.personal === "loading") return "正在同步个人记录…";
-    if (S.personal === "error") return "个人记录同步失败，请检查网络或重新保存站主的 GitHub 令牌。";
-    return "个人记录仅在「期刊管理」中连接站主的 GitHub 账号后显示。";
+    if (S.personal === "error") return "个人记录同步失败，请检查本机服务并刷新。";
+    return "个人记录仅在连接站主的本机服务后显示。";
   }
 
-  /* ---------- GitHub write helpers (token in localStorage) ---------- */
-
-  function ghHeaders() {
-    return {
-      "Authorization": "Bearer " + (localStorage.getItem("gh_token") || ""),
-      "Accept": "application/vnd.github+json"
-    };
-  }
-  function requireToken() {
-    if (S.personal === "ready" && localStorage.getItem("gh_token")) return true;
+  function requireSync() {
+    if (S.personal === "ready") return true;
     toast(personalMessage());
     return false;
   }
-  function ghGetFile(path) {
-    return fetch(API + encodeURI(path), { headers: ghHeaders(), cache: "no-store" }).then(function (r) {
-      if (r.status === 404) return r.text().then(function () { return null; });
-      if (!r.ok) throw new Error("读取失败 " + r.status);
-      return r.json();
+
+  // Serialize edits within this tab and bind each save to the revision actually read.
+  var pendingSave = Promise.resolve();
+  function saveRecords(kind, value, notes) {
+    if (S.personal !== "ready") return Promise.reject(new Error(personalMessage()));
+    var body = {kind: kind, versions: {}};
+    body[kind] = JSON.parse(JSON.stringify(value));
+    if (kind === "highlights") body.notes = notes;
+    pendingSave = pendingSave.catch(function () {}).then(function () {
+      if (S.personal !== "ready") throw new Error(personalMessage());
+      body.versions[kind] = S.versions[kind];
+      if (kind === "highlights") body.versions.notes = S.versions.notes;
+      return localRequest("save", body).then(function (r) {
+        if (r.status === 409) throw new Error("记录已有其他更新，未覆盖，请刷新后重试");
+        if (!r.ok) throw new Error("同步失败，请检查本机服务");
+        return r.json();
+      }).then(function (r) {
+        Object.keys(body.versions).forEach(function (k) {
+          if (!r.versions[k]) throw new Error("未确认保存，请刷新");
+          S.versions[k] = r.versions[k];
+        });
+        $("sync-status").textContent = "已同步";
+      });
+    }).catch(function (e) {
+      S.personal = "error";
+      $("sync-status").textContent = "保存未确认，请刷新后核对。";
+      throw e;
     });
-  }
-  function decodeFile(f) {
-    return JSON.parse(decodeURIComponent(escape(atob(f.content.replace(/\n/g, "")))));
-  }
-  function b64(s) { return btoa(unescape(encodeURIComponent(s))); }
-  function ghPutRaw(path, text, sha, message) {
-    var body = { message: message, content: b64(text) };
-    if (sha) body.sha = sha;
-    return fetch(API + encodeURI(path), {
-      method: "PUT", headers: ghHeaders(), body: JSON.stringify(body)
-    }).then(function (r) {
-      if (!r.ok) throw new Error("写入失败 " + r.status);
-      return r.json();
-    });
-  }
-  function ghPutB64(path, b64content, message) {
-    // binary-safe variant: content already base64 (e.g. an image)
-    return fetch(API + encodeURI(path), {
-      method: "PUT", headers: ghHeaders(),
-      body: JSON.stringify({ message: message, content: b64content })
-    }).then(function (r) {
-      if (!r.ok) throw new Error("写入失败 " + r.status);
-      return r.json();
-    });
-  }
-  function ghDeleteFile(path, sha, message) {
-    return fetch(API + encodeURI(path), {
-      method: "DELETE", headers: ghHeaders(),
-      body: JSON.stringify({ message: message, sha: sha })
-    }).then(function (r) {
-      if (!r.ok) throw new Error("删除失败 " + r.status);
-      return r.json();
-    });
+    return pendingSave;
   }
 
   /* ---------- entry rendering ---------- */
@@ -549,10 +545,7 @@
   /* ---------- favorites ---------- */
 
   function saveFavsToRepo() {
-    return ghGetFile("user/favorites.json").then(function (f) {
-      return ghPutRaw("user/favorites.json", JSON.stringify(S.favs, null, 2),
-        f && f.sha, "fav: update");
-    });
+    return saveRecords("favs", S.favs);
   }
 
   function addFav(doi, cat) {
@@ -592,7 +585,7 @@
   }
 
   function openFavPicker(btn) {
-    if (!requireToken()) return;
+    if (!requireSync()) return;
     var pk = $("fav-picker");
     var doi = btn.dataset.doi;
     if (isFaved(doi)) { removeFav(doi); return; }
@@ -690,7 +683,7 @@
       favAbsBusy = false;
       if (!changed) return;
       renderFavs();
-      if (localStorage.getItem("gh_token")) {
+      if (S.personal === "ready") {
         saveFavsToRepo().catch(function () { /* keep display-only copy */ });
       }
     }
@@ -772,7 +765,7 @@
   }
 
   function setRead(doi, on) {
-    if (S.personal === "loading") { toast(personalMessage()); return; }
+    if (S.personal === "loading" || (S.connecting && S.personal === "guest")) { toast("正在同步个人记录…"); return; }
     var i = S.read.items.indexOf(doi);
     if (on && i < 0) S.read.items.push(doi);
     if (!on && i >= 0) S.read.items.splice(i, 1);
@@ -788,14 +781,11 @@
   }
 
   function saveRead() {
-    if (S.personal !== "ready" || !localStorage.getItem("gh_token")) {
-      toast("已读标记仅本次有效，连接 GitHub 后才能同步");
+    if (S.personal !== "ready") {
+      toast("已读标记仅本次有效，请连接本机服务后同步");
       return;
     }
-    ghGetFile("user/read.json").then(function (f) {
-      return ghPutRaw("user/read.json", JSON.stringify(S.read, null, 2),
-        f && f.sha, "read: update");
-    }).catch(function (e) { toast("已读保存失败：" + e.message); });
+    return saveRecords("read", S.read).catch(function (e) { toast("已读保存失败：" + e.message); });
   }
 
   /* ---------- highlights ---------- */
@@ -823,23 +813,14 @@
   }
 
   function saveHighlight(doi, text) {
-    if (!requireToken()) return;
+    if (!requireSync()) return;
     var w = S.workIndex[doi];
     if (!w) { toast("找不到该条目数据"); return; }
     text = text.replace(/\s+/g, " ").trim();
     if (!text) return;
     toast("保存中…", true);
-    ghGetFile("user/highlights.json").then(function (f) {
-      var hl = f ? decodeFile(f) : { items: [] };
-      hl.items.push({ doi: doi, t: w.t, a: w.a, d: w.d, j: w._j || "", text: text, ts: nowStr() });
-      S.highlights = hl;
-      return ghGetFile("notes/摘要笔记.md").then(function (f2) {
-        return ghPutRaw("user/highlights.json", JSON.stringify(hl, null, 2), f && f.sha, "note: add highlight")
-          .then(function () {
-            return ghPutRaw("notes/摘要笔记.md", notesMd(), f2 && f2.sha, "note: sync 摘要笔记");
-          });
-      });
-    }).then(function () {
+    S.highlights.items.push({ doi: doi, t: w.t, a: w.a, d: w.d, j: w._j || "", text: text, ts: nowStr() });
+    saveRecords("highlights", S.highlights, notesMd()).then(function () {
       toast("已存入摘要笔记");
       if (S.route === "notes") renderNotes();
     }).catch(function (e) { toast("保存失败：" + e.message); });
@@ -880,20 +861,13 @@
 
   /* delete one highlight; syncs notes view + user/highlights.json + notes/摘要笔记.md */
   function deleteHighlight(idx) {
-    if (!requireToken()) return;
+    if (!requireSync()) return;
     var h = S.highlights.items[idx];
     if (!h) return;
     if (!confirm("删除这条划线笔记？\n\n" + h.text.slice(0, 80) + (h.text.length > 80 ? "…" : ""))) return;
     S.highlights.items.splice(idx, 1);
     toast("保存中…", true);
-    ghGetFile("user/highlights.json").then(function (f) {
-      return ghPutRaw("user/highlights.json", JSON.stringify(S.highlights, null, 2),
-        f && f.sha, "note: delete highlight");
-    }).then(function () {
-      return ghGetFile("notes/摘要笔记.md").then(function (f2) {
-        return ghPutRaw("notes/摘要笔记.md", notesMd(), f2 && f2.sha, "note: sync 摘要笔记");
-      });
-    }).then(function () {
+    saveRecords("highlights", S.highlights, notesMd()).then(function () {
       toast("已删除");
       if (S.route === "notes") renderNotes();
     }).catch(function (e) {
@@ -914,7 +888,7 @@
         '</td><td class="muted">' + esc(j.issns.join(" / ")) + "</td>";
       var td = document.createElement("td");
       var btn = document.createElement("button");
-      btn.className = "danger"; btn.textContent = "删除";
+      btn.className = "danger"; btn.textContent = "删除"; btn.disabled = S.personal !== "ready";
       btn.onclick = function () {
         if (confirm("从清单删除《" + j.name + "》？已抓取的数据会保留在仓库里，仅停止更新。")) {
           S.adminList.splice(i, 1); renderAdminTable();
@@ -925,24 +899,18 @@
   }
 
   function initAdmin() {
-    S.adminList = JSON.parse(JSON.stringify(S.manifest.journals.map(function (j) {
+    S.adminList = S.journalsFile ? S.journalsFile.journals.slice() : JSON.parse(JSON.stringify(S.manifest.journals.map(function (j) {
       return { slug: j.slug, name: j.name, issns: j.issns, publisher: j.publisher };
     })));
     renderAdminTable();
 
-    var tok = $("gh-token");
-    tok.value = localStorage.getItem("gh_token") || "";
-    $("save-token").onclick = function () {
-      localStorage.setItem("gh_token", tok.value.trim());
-      location.reload();
-    };
-
+    $("add-search").disabled = $("commit-journals").disabled = S.personal !== "ready";
     $("ai-connect").onclick = function () { connectAI(true); };
     $("ai-auto").checked = localStorage.getItem("digest_auto_titles") !== "off";
     $("ai-auto").onchange = function () {
       localStorage.setItem("digest_auto_titles", this.checked ? "on" : "off");
     };
-    if (S.aiReady) connectAI(false);
+
 
     $("add-search").onclick = function () {
       var q = $("add-query").value.trim();
@@ -984,15 +952,12 @@
 
     $("commit-journals").onclick = function () {
       var st = $("commit-status");
-      if (!requireToken()) { st.textContent = personalMessage(); return; }
+      if (!requireSync()) { st.textContent = personalMessage(); return; }
       st.textContent = "写入中…";
-      ghGetFile("journals.json").then(function (f) {
-        return ghPutRaw("journals.json", JSON.stringify({ journals: S.adminList }, null, 2),
-          f && f.sha, "journals: update watchlist");
-      }).then(function () {
+      saveRecords("journals", Object.assign({}, S.journalsFile, {journals: S.adminList})).then(function () {
         st.textContent = "已保存。后台任务会在下一次运行时生效；新增期刊先收录近期文章，再分批补录往期。";
       }).catch(function (e) {
-        st.textContent = "保存失败：" + e.message + "（检查令牌权限）";
+        st.textContent = "保存失败：" + e.message;
       });
     };
   }
@@ -1000,7 +965,7 @@
   /* ---------- translation ---------- */
 
   // The browser never receives the OpenAI credential. Only the local owner
-  // bridge can perform inference. Legacy provider settings stay untouched.
+  // bridge can perform inference and repository operations.
   var AI_MODEL = "text-embedding-3-large";
   var AI_HOST = "http://127.0.0.1:18736/";
   var AI_OFFLINE = "请在「期刊管理」中连接本机 OpenAI 服务";
@@ -1012,12 +977,7 @@
   }
 
   function aiCall(route, payload) {
-    return fetch(AI_HOST + route, {
-      method: "POST", mode: "cors", credentials: "omit", redirect: "error",
-      referrerPolicy: "no-referrer", targetAddressSpace: "loopback",
-      headers: { "Content-Type": "application/json", "X-Digest": "3701-lecy-forever" },
-      body: JSON.stringify(payload)
-    }).catch(function () { throw new Error(AI_OFFLINE); }).then(function (r) {
+    return localRequest(route, payload).catch(function () { throw new Error(AI_OFFLINE); }).then(function (r) {
       if (r.ok) return r.json();
       var msg = {401: "OpenAI 身份验证失败", 402: AI_QUOTA, 409: AI_LIMIT,
         429: "OpenAI 请求较多，请稍后重试", 422: "译文不完整，请缩短原文后重试"}[r.status];
@@ -1035,17 +995,24 @@
 
   function connectAI(manual) {
     if (window.__DIGEST_PREVIEW__) {
+      S.localSync = !window.__DIGEST_PREVIEW__.guest;
+      loadPersonalData();
       aiStatus("隔离预览已禁用外部模型。");
       return Promise.resolve(false);
     }
     if (S.connecting) return S.connecting;
     aiStatus("正在连接本机服务…");
     S.connecting = aiCall("status", {}).then(function (d) {
-      if (d.model !== AI_MODEL || d.dim !== 1024 || d.chat !== "gpt-4.1-mini") {
+      S.localSync = d.sync === true;
+      if (S.localSync) {
+        try { localStorage.setItem("digest_local_ai", "on"); } catch (_) {}
+        loadPersonalData();
+      }
+      if (!d.ai) throw new Error("翻译和语义检索暂不可用，请检查本机服务。");
+      if (d.model !== AI_MODEL || d.dim !== 1024) {
         throw new Error("本机模型配置与网站不一致，请更新本机服务。");
       }
       S.aiReady = true;
-      localStorage.setItem("digest_local_ai", "on");
       var spent = Number(d.today_usd) || 0;
       aiStatus("已连接 · 今日交互费用估算 $" + spent.toFixed(4) +
         " / $" + Number(d.daily_limit).toFixed(2) + (spent >= d.daily_limit * 0.8 ? " · 接近本机上限" : ""));
@@ -1061,8 +1028,8 @@
     return S.connecting;
   }
 
-  function trChat(prompt) {
-    return aiCall("translate", { text: prompt }).then(function (d) {
+  function trChat(prompt, kind) {
+    return aiCall("translate", { text: prompt, kind: kind }).then(function (d) {
       if (!d.text || !d.text.trim()) throw new Error("返回内容为空");
       return d.text.trim();
     });
@@ -1070,7 +1037,7 @@
 
   /* ----- title auto-translation (batched, cached in this browser) ----- */
 
-  var TITLE_ZH_KEY = "title_zh_openai_v1";
+  var TITLE_ZH_KEY = "title_zh_luna_v2";
   try { S.titleZh = JSON.parse(localStorage.getItem(TITLE_ZH_KEY) || "{}"); }
   catch (e) { S.titleZh = {}; }
   var titleInflight = {};
@@ -1101,7 +1068,7 @@
     });
     if (!S.aiReady || localStorage.getItem("digest_auto_titles") === "off") return;
     // Large feeds can now contain thousands of titles. Translate near the reader.
-    if (entries.length > 50 && typeof IntersectionObserver !== "undefined") {
+    if (entries.length > 10 && typeof IntersectionObserver !== "undefined") {
       var observer = new IntersectionObserver(function (changes) {
         var visible = [];
         changes.forEach(function (change) {
@@ -1147,7 +1114,7 @@
         "输出格式：每行一条译文，以原序号加英文句点开头（如 1. 译文），序号与输入一一对应，" +
         "不要输出任何解释或其他内容。\n\n" +
         batch.map(function (b, k) { return (k + 1) + ". " + b.t; }).join("\n");
-      trChat(prompt).then(function (text) {
+      trChat(prompt, "titles").then(function (text) {
         var lines = text.split("\n");
         batch.forEach(function (b, k) {
           var zh = null;
@@ -1216,7 +1183,7 @@
       "3. 中文保持学术语气、术语准确；每句中文里最多挑选 2 个专业术语，在译文中以「中文（English）」的形式括注英文原词——括注必须紧跟在对应中文术语之后，不要放到句末；示例：「街头官僚（street-level bureaucrats）拥有自由裁量权」是正确的，「街头官僚拥有自由裁量权（street-level bureaucrats）」是错误的；若译文直接保留了英文原词（如 EFL），则无需再括注；每句绝不超过 2 个括注，宁可不注也不要超过，不要额外列术语表；\n" +
       "4. 不要翻译标题，不要在译文中重复「Abstract/摘要」字样，不要输出任何解释或其他内容。\n\n" +
       (w.abs || "");
-    return trChat(prompt).then(function (text) {
+    return trChat(prompt, "abstract").then(function (text) {
       var pairs = parseInterleaved(text);
       if (pairs.length) {
         w._zh = pairs.map(function (pr) {
@@ -1481,7 +1448,7 @@
     // picker category chosen
     if (t.classList && t.classList.contains("fp-cat")) {
       var pk = $("fav-picker");
-      if (!requireToken()) { pk.hidden = true; return; }
+      if (!requireSync()) { pk.hidden = true; return; }
       addFav(pk.dataset.doi, t.dataset.cat);
       pk.hidden = true;
       return;
@@ -1490,7 +1457,7 @@
       var pk2 = $("fav-picker");
       var name = $("fp-input").value.trim();
       if (name) {
-        if (!requireToken()) { pk2.hidden = true; return; }
+        if (!requireSync()) { pk2.hidden = true; return; }
         addFav(pk2.dataset.doi, name);
       }
       pk2.hidden = true;
@@ -1541,10 +1508,19 @@
     if (r === "archive") renderArchive();
     if (r === "favs") renderFavs();
     if (r === "notes") renderNotes();
-    if (r === "admin" && !S.adminList) initAdmin();
+    if (r === "admin") {
+      if (!S.adminList) initAdmin();
+      if (S.aiReady) connectAI(false);
+    }
   }
 
   function boot() {
+    // One-time migration also runs when the manifest is unavailable.
+    try {
+      var upgrading = "gh_token" in localStorage;
+      localStorage.removeItem("gh_token");
+      if (upgrading) localStorage.setItem("digest_local_ai", "on");
+    } catch (_) {}
     fetchJson("data/index.json").then(function (m) {
       S.manifest = m;
       S.jBySlug = {};
@@ -1589,10 +1565,9 @@
         S.unreadOnly = this.checked;
         renderLatest(); renderArchive();
       });
-      loadPersonalData();
       window.addEventListener("hashchange", route);
       route();
-      if (localStorage.getItem("digest_local_ai") === "on" || localStorage.getItem("gh_token") ||
+      if (window.__DIGEST_PREVIEW__ || localStorage.getItem("digest_local_ai") === "on" ||
           localStorage.getItem("tr_provider")) connectAI(false);
     }).catch(function () {
       $("updated-line").textContent = "题录加载失败，请检查网络后刷新页面。";

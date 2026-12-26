@@ -21,18 +21,11 @@ GUARD = r'''"use strict";
   const saved = sessionStorage.getItem("digest_preview_files");
   if (saved) { try { Object.assign(files, JSON.parse(saved)); } catch (_) {} }
   const persist = () => sessionStorage.setItem("digest_preview_files", JSON.stringify(files));
-  const asText = v => typeof v === "string" ? v : JSON.stringify(v, null, 2);
-  const toB64 = s => btoa(unescape(encodeURIComponent(s)));
-  const fromB64 = s => decodeURIComponent(escape(atob(s)));
   const response = (v, status = 200) => Promise.resolve(new Response(JSON.stringify(v), {
     status, headers: {"Content-Type": "application/json"}
   }));
   const guest = new URLSearchParams(location.search).has("guest");
-  if (guest) localStorage.removeItem("gh_token");
-  else localStorage.setItem("gh_token", "preview-only-not-a-credential");
-  // Use no translation key; production keys must never be configured on this origin.
-  localStorage.removeItem("tr_key");
-  window.__DIGEST_PREVIEW__ = {files, requests: [], reset() {
+  window.__DIGEST_PREVIEW__ = {guest, files, requests: [], reset() {
     sessionStorage.removeItem("digest_preview_files"); location.reload();
   }};
   window.fetch = (input, options = {}) => {
@@ -44,30 +37,23 @@ GUARD = r'''"use strict";
       if (Object.hasOwn(files, path)) return response(files[path]);
       return originalFetch(input, options);
     }
-    const prefix = "/repos/Wakin-Leo/3701-lecy-forever/contents/";
-    if (url.hostname === "api.github.com" && url.pathname === "/user") {
-      return guest ? response({}, 401) : response({id: 203160330});
-    }
-    if (url.hostname === "api.github.com" && url.pathname.startsWith(prefix)) {
-      const path = decodeURIComponent(url.pathname.slice(prefix.length));
-      if (method === "GET") {
-        if (Object.hasOwn(files, path)) return response({sha: "preview", content: files[path].__previewBinary || toB64(asText(files[path]))});
-        if (["journals.json", "site-config.json"].includes(path)) {
-          return originalFetch("/" + path).then(r => r.text()).then(s => {
-            files[path] = JSON.parse(s); return response({sha: "preview", content: toB64(s)});
-          });
-        }
-        return response({message: "preview file absent"}, 404);
+    if (!guest && url.origin === "http://127.0.0.1:18736" && method === "POST") {
+      const paths = {favs:"user/favorites.json", highlights:"user/highlights.json",
+        read:"user/read.json", notes:"notes/摘要笔记.md", journals:"journals.json"};
+      if (url.pathname === "/sync") {
+        return originalFetch("/journals.json").then(r => r.json()).then(journals => response({
+          versions: Object.fromEntries(Object.keys(paths).map(k=>[k,"preview"])),
+          favs: files[paths.favs], read: files[paths.read], highlights: files[paths.highlights],
+          journals: files[paths.journals] || journals
+        }));
       }
-      if (method === "PUT") {
-        const body = JSON.parse(options.body || "{}");
-        if (path.endsWith(".json") || path.endsWith(".md")) {
-          const text = fromB64(body.content || "");
-          files[path] = path.endsWith(".json") ? JSON.parse(text) : text;
-        } else { files[path] = {__previewBinary: body.content || ""}; }
-        persist(); return response({content: {sha: "preview"}, commit: {sha: "preview"}});
+      if (url.pathname === "/save") {
+        const body = JSON.parse(options.body);
+        const keys = Object.keys(body.versions);
+        if (keys.some(k => !Object.hasOwn(paths,k))) return response({},403);
+        keys.forEach(k => { files[paths[k]] = body[k]; });
+        persist(); return response({versions:body.versions});
       }
-      if (method === "DELETE") { delete files[path]; persist(); return response({commit: {sha: "preview"}}); }
     }
     // All remaining outbound fetches are blocked before a network request is made.
     return response({error: {message: "本地预览已阻断外部 API；翻译与语义查询请在线上单独验证。"}}, 403);

@@ -1,0 +1,81 @@
+"""Offline checks. No real GitHub writes, credentials or model calls."""
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+import digest_ai as ai
+import digest_sync as sync
+
+
+def head(rev, keys):
+    return {"oid": "main-id", **{k: {"object": {"oid": rev}} for k in keys}}
+
+
+class Sync(unittest.TestCase):
+    def test_wrong_account_or_permission_fails(self):
+        for user, permission in [(1, "ADMIN"), (sync.OWNER, "READ")]:
+            res = {"viewer": {"databaseId": user}, "repository": {"viewerPermission": permission}}
+            with patch.object(sync, "graphql", return_value=res), self.assertRaises(PermissionError):
+                sync.snapshot()
+
+    def test_partial_or_arbitrary_writes_never_reach_github(self):
+        with patch.object(sync, "graphql") as send:
+            for body in ({"kind": "diary"}, {"kind": "read", "read": {}, "versions": {"read":"x"}},
+                         {"kind": "highlights", "highlights":{"items":[]}, "versions":{"highlights":"x"}},
+                         {"kind": "read", "path":"app.js", "read":{"items":[]}, "versions":{"read":"x"}},
+                         {"kind": "journals", "journals":{"journals":[{"slug":"../etc"}]}, "versions":{"journals":"x"}}):
+                with self.assertRaises(ValueError):
+                    sync.save(body)
+            send.assert_not_called()
+
+    def test_both_highlight_files_are_one_commit(self):
+        keys = ["highlights","notes"]
+        request = {"kind":"highlights", "versions":dict.fromkeys(keys,"old"),
+                   "highlights":{"items":[{"doi":"10.test/abc", "text":"test"}]}, "notes":"# 摘要笔记\n\ntest"}
+        result = {"createCommitOnBranch":{"commit":head("new", keys)}}
+        with patch.object(sync, "read", return_value=head("old",keys)), patch.object(
+                sync, "graphql", return_value=result) as send:
+            self.assertEqual(sync.save(request)["versions"], dict.fromkeys(keys,"new"))
+            send.assert_called_once()
+            payload = send.call_args.args[1]["input"]
+            self.assertEqual(payload["expectedHeadOid"], "main-id")
+            self.assertEqual(payload["branch"]["branchName"], "main")
+            self.assertEqual([i["path"] for i in payload["fileChanges"]["additions"]],
+                             ["user/highlights.json", "notes/摘要笔记.md"])
+
+    def test_changed_version_cannot_overwrite(self):
+        with patch.object(sync, "read", return_value=head("new", ["read"])), patch.object(
+                sync,"graphql") as send, self.assertRaises(sync.Conflict):
+            sync.save({"kind":"read", "read":{"items":[]}, "versions":{"read":"old"}})
+        send.assert_not_called()
+
+
+class Models(unittest.TestCase):
+    def test_ceiling(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ai, "COSTS", Path(d)/"usage.json"):
+            self.assertEqual(ai.account(1.25),1.25)
+            self.assertEqual(ai.account(.25),1.5)
+            with self.assertRaises(OverflowError):
+                ai.account(.001)
+            self.assertEqual(ai.account(0),1.5)
+
+    def test_query_terms_batch_and_cache(self):
+        ai.query_vector.cache_clear()
+        response = {"model":ai.MODEL, "data":[
+            {"index":1,"embedding":[0,1]+[0]*(ai.DIM-2)}, {"index":0,"embedding":[1]+[0]*(ai.DIM-1)}]}
+        with patch.object(ai, "request_model", return_value=response) as send:
+            q = ai.query_vector("街头官僚的避责行为")
+            self.assertTrue(q[0] > q[1] > 0)
+            self.assertAlmostEqual(float(ai.np.linalg.norm(q)),1,places=5)
+            self.assertIs(ai.query_vector("街头官僚的避责行为"), q)
+            send.assert_called_once()
+            texts = send.call_args.args[1]["input"]
+            self.assertEqual(texts[0],"街头官僚的避责行为")
+            self.assertIn("blame avoidance",texts[1])
+            self.assertEqual(ai.expand_terms("relational accountability"),"relational accountability")
+            self.assertEqual(ai.expand_terms("关系性问责"),"relational accountability")
+        ai.query_vector.cache_clear()
+
+
+if __name__ == "__main__":
+    unittest.main()

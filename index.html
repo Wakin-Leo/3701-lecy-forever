@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='none' stroke='%231f3a5f' stroke-width='4'/%3E%3Ctext x='32' y='43' font-family='Georgia' font-size='30' fill='%231f3a5f' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css?v=20261226-3">
+<link rel="stylesheet" href="styles.css?v=20261226-4">
 </head>
 <body>
 
@@ -51,7 +51,7 @@
           <option value="30:9999">31 年及以上</option>
         </select>
         <button id="kw-btn" class="sem-btn" title="按关键词搜索当前筛选范围">搜索</button>
-        <button id="sem-btn" class="sem-btn" title="用语义相似度搜索当前筛选范围（需硅基流动 Key）">语义搜索</button>
+        <button id="sem-btn" class="sem-btn" title="按标题语义检索当前筛选范围，支持中英文查询">语义搜索</button>
         <label class="oa-toggle"><input type="checkbox" id="unread-only"> 仅看未读</label>
       </div>
       <div id="journal-chips" class="chips"></div>
@@ -84,27 +84,9 @@
       <p class="muted">增删期刊后点“保存到仓库”。新增期刊优先收录近期文章，往年题录随每日更新分批补入。</p>
 
       <div class="admin-block">
-        <h3>GitHub 令牌</h3>
-        <p class="muted">浏览和关键词搜索无需登录。站主可用 GitHub 令牌同步收藏、笔记和已读记录，或管理期刊。令牌只保存在本浏览器，清空后保存即可断开连接。</p>
-        <details>
-          <summary>如何创建一个令牌（约 1 分钟）</summary>
-          <ol>
-            <li>打开 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a>（需登录）。</li>
-            <li>Token name 随意，如 <code>digest-admin</code>；Expiration 建议 90 天或自定义。</li>
-            <li>Repository access 选 <b>Only select repositories</b>，勾选 <code>3701-lecy-forever</code>。</li>
-            <li>Permissions → Repository permissions → <b>Contents</b> 设为 <b>Read and write</b>。</li>
-            <li>底部 Generate token，复制以 <code>github_pat_</code> 开头的串，粘贴到下面。</li>
-          </ol>
-        </details>
-        <div class="row">
-          <input type="password" id="gh-token" placeholder="github_pat_…">
-          <button id="save-token">保存令牌</button>
-        </div>
-      </div>
-
-      <div class="admin-block">
-        <h3>OpenAI 翻译与语义检索</h3>
-        <p class="muted">GPT-4.1 mini 翻译标题和摘要，text-embedding-3-large 检索英文标题。仅安装本机服务的电脑可以使用，其他设备仍可浏览和按关键词检索。</p>
+        <h3>本机服务</h3>
+        <p id="sync-status" class="muted" role="status">连接后可同步收藏、笔记和已读记录。</p>
+        <p class="muted">GPT-6 Luna 翻译标题，GPT-6.1 Terra 逐句翻译摘要。语义搜索使用 text-embedding-3-large，支持中英文查询。</p>
         <div class="row">
           <button id="ai-connect">连接本机服务</button>
           <label><input id="ai-auto" type="checkbox"> 自动翻译可见标题</label>
@@ -139,6 +121,6 @@
 <div id="fav-picker" hidden></div>
 <div id="toast" hidden></div>
 
-<script src="app.js?v=20261226-3"></script>
+<script src="app.js?v=20261226-4"></script>
 </body>
 </html>
