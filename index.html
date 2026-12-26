@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='none' stroke='%231f3a5f' stroke-width='4'/%3E%3Ctext x='32' y='43' font-family='Georgia' font-size='30' fill='%231f3a5f' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css?v=20261226-4">
+<link rel="stylesheet" href="styles.css?v=20261226-5">
 </head>
 <body>
 
@@ -23,6 +23,7 @@
       <h1 id="site-title">Academic Daily Digest</h1>
       <nav>
         <a href="#latest" data-route="latest">最新</a>
+        <a href="#journal" data-route="journal">单刊检索</a>
         <a href="#archive" data-route="archive">回溯</a>
         <a href="#favs" data-route="favs">收藏</a>
         <a href="#notes" data-route="notes">笔记</a>
@@ -33,39 +34,53 @@
   </header>
 
   <main class="wrap">
-    <section id="view-latest" hidden>
-      <div class="toolbar">
-        <input type="search" id="search" placeholder="输入后点「搜索」或「语义搜索」，或按回车">
-        <select id="search-scope" title="搜索范围">
-          <option value="full" title="匹配标题、摘要、关键词、期刊和学科">综合检索</option>
-          <option value="title">仅标题</option>
-        </select>
-        <select id="search-years" title="时间范围（仅搜索时生效）">
-          <option value="">全部时间</option>
-          <option value="0:4">近 1–5 年</option>
-          <option value="5:9">近 6–10 年</option>
-          <option value="10:14">近 11–15 年</option>
-          <option value="15:19">近 16–20 年</option>
-          <option value="20:24">近 21–25 年</option>
-          <option value="25:29">近 26–30 年</option>
-          <option value="30:9999">31 年及以上</option>
-        </select>
-        <button id="kw-btn" class="sem-btn" title="按关键词搜索当前筛选范围">搜索</button>
-        <button id="sem-btn" class="sem-btn" title="按标题语义检索当前筛选范围，支持中英文查询">语义搜索</button>
-        <label class="oa-toggle"><input type="checkbox" id="unread-only"> 仅看未读</label>
+    <section id="view-journal" hidden>
+      <div class="journal-bar toolbar">
+        <select id="journal-select" aria-label="检索期刊"></select>
+        <a id="to-archive" href="#archive">按年回溯</a>
       </div>
-      <div id="journal-chips" class="chips"></div>
-      <div id="stats" class="stats-line"></div>
-      <div id="latest-list"></div>
-      <button id="load-more" class="primary" hidden>向前追溯 90 天</button>
+      <div class="journal-info" id="journal-info"></div>
+    </section>
+
+    <section id="view-latest" hidden>
+      <div id="search-panel">
+        <div class="toolbar search-tools">
+          <input type="search" id="search" aria-label="检索词" placeholder="输入后点「搜索」或「语义搜索」，或按回车">
+          <select id="search-scope" aria-label="关键词范围" title="搜索范围">
+            <option value="full" title="匹配标题、摘要、关键词、期刊和学科">综合检索</option>
+            <option value="title">仅标题</option>
+          </select>
+          <select id="search-years" aria-label="时间范围" title="时间范围（仅搜索时生效）">
+            <option value="">全部时间</option>
+            <option value="0:4">近 1–5 年</option>
+            <option value="5:9">近 6–10 年</option>
+            <option value="10:14">近 11–15 年</option>
+            <option value="15:19">近 16–20 年</option>
+            <option value="20:24">近 21–25 年</option>
+            <option value="25:29">近 26–30 年</option>
+            <option value="30:9999">31 年及以上</option>
+          </select>
+          <button id="kw-btn" class="sem-btn" title="按关键词搜索当前筛选范围">搜索</button>
+          <button id="sem-btn" class="sem-btn" title="按标题语义检索当前筛选范围，支持中英文查询">语义搜索</button>
+          <label class="oa-toggle"><input type="checkbox" id="unread-only"> 仅看未读</label>
+        </div>
+        <div id="journal-chips" class="chips"></div>
+        <div id="stats" class="stats-line"></div>
+        <div class="title-state" id="search-translation" role="status" hidden></div>
+        <div id="latest-list"></div>
+        <button id="load-more" class="primary" hidden>向前追溯 90 天</button>
+      </div>
     </section>
 
     <section id="view-archive" hidden>
-      <div class="toolbar">
-        <select id="arc-journal"></select>
-        <select id="arc-year"></select>
+      <div class="journal-bar toolbar">
+        <select id="arc-journal" aria-label="回溯期刊"></select>
+        <select id="arc-year" aria-label="回溯年份"></select>
+        <label class="oa-toggle"><input type="checkbox" id="arc-unread"> 仅看未读</label>
+        <a id="to-journal" href="#journal">在本刊检索</a>
       </div>
       <div class="stats-line" id="history-status" role="status"></div>
+      <div class="title-state" id="archive-translation" role="status" hidden></div>
       <div id="archive-list"></div>
     </section>
 
@@ -121,6 +136,6 @@
 <div id="fav-picker" hidden></div>
 <div id="toast" hidden></div>
 
-<script src="app.js?v=20261226-6"></script>
+<script src="app.js?v=20261226-7"></script>
 </body>
 </html>

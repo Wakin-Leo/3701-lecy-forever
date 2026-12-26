@@ -5,7 +5,7 @@
   var RECENT_WINDOW_DAYS = 30;
   var PALETTE = ["#1f3a5f", "#8c2f39", "#2f6f4f", "#7a5c1e", "#5b3a8c",
                  "#a34a1f", "#1e6e7a", "#6d3b5e", "#45526b", "#3f6212"];
-  var ROUTES = ["latest", "archive", "favs", "notes", "admin"];
+  var ROUTES = ["latest", "journal", "archive", "favs", "notes", "admin"];
 
   /* field taxonomy: slug -> field key */
   var FIELD_ORDER = ["pa", "polisci", "psych", "ling", "crisis", "other"];
@@ -41,7 +41,8 @@
     highlights: { items: [] },
     read: { items: [] },
     favCat: null,     // active category filter in favs view
-    activeJournals: null,
+    activeJournals: null,  // latest view only
+    journalSlug: null,    // single journal, independent of the latest filter
     query: "",
     searchScope: "full",   // "full" = 标题+摘要+关键词+刊名；"title" = 仅标题
     yearRange: "",         // "" 或 "lo:hi"（距今年数，仅搜索时生效）
@@ -84,13 +85,17 @@
       .then(function (r) { if (!r.ok) throw new Error(path + ": " + r.status); return r.json(); });
   }
 
+  var loadingShards = new Map();
   function loadShard(slug, year) {
     var key = slug + "/" + year;
     if (S.shardCache[key]) return Promise.resolve(S.shardCache[key]);
-    return fetchJson("data/" + key + ".json").then(function (d) {
+    if (loadingShards.has(key)) return loadingShards.get(key);
+    var pending = fetchJson("data/" + key + ".json").then(function (d) {
       S.shardCache[key] = d;
       return d;
-    }).catch(function () { return null; });
+    }).catch(function () { return null; }).finally(function () { loadingShards.delete(key); });
+    loadingShards.set(key, pending);
+    return pending;
   }
 
   // Only the local service authenticates with GitHub. Never send a token from the page.
@@ -144,8 +149,8 @@
       document.querySelectorAll(".entry").forEach(function (entry) {
         updateReadButton(entry, isRead(entry.dataset.doi));
       });
-      if (S.unreadOnly && S.route === "latest" && S.mode === "browse" && !S.semActive) renderLatest();
-      if (S.unreadOnly && S.route === "archive") renderArchive();
+      if (S.unreadOnly && isSearchView(S.route) && S.mode === "browse" && !S.semActive && !activeSearch) renderBrowse();
+      if ($("arc-unread").checked && S.route === "archive") renderArchive();
     });
     return S.loadingSync;
   }
@@ -247,11 +252,15 @@
       html += entryHtml(w, w._j);
     });
     container.innerHTML = html;
-    translateTitles(container);
+  }
+
+  function includesJournal(slug) {
+    if (S.route === "journal") return slug === S.journalSlug;
+    return !S.activeJournals || S.activeJournals.has(slug);
   }
 
   function passesFilters(w, ignoreQuery) {
-    if (S.activeJournals && !S.activeJournals.has(w._slug)) return false;
+    if (!includesJournal(w._slug)) return false;
     if (S.unreadOnly && isRead(w.doi)) return false;
     if (ignoreQuery) return true;
     if (S.query && S.yearRange) {
@@ -404,6 +413,8 @@
   });
 
   function renderLatest() {
+    cancelSearch();
+    stopTitles();
     var generation = S.latestGeneration = (S.latestGeneration || 0) + 1;
     S.semActive = false;
     S.mode = "browse";
@@ -423,7 +434,7 @@
     for (var y = thisYear; y >= +cut.slice(0, 4); y--) years.push(String(y));
     var jobs = [], unavailable = 0;
     S.manifest.journals.forEach(function (j) {
-      if (S.activeJournals && !S.activeJournals.has(j.slug)) return;
+      if (!includesJournal(j.slug)) return;
       years.forEach(function (y) {
         if (j.years && j.years[y]) jobs.push(loadShard(j.slug, y).then(function (d) {
           if (!d) { unavailable++; return []; }
@@ -474,7 +485,6 @@
         inner.innerHTML = th;
         det.appendChild(inner);
         container.appendChild(det);
-        translateTitles(inner);
         if (earlier.length) {
           var sep = document.createElement("div");
           sep.className = "date-head";
@@ -487,58 +497,158 @@
         container.appendChild(rest);
         renderGrouped(earlier.length ? earlier : shown, rest, jmap);
       }
+      translateTitles(container);
       var lm = $("load-more");
       lm.hidden = false;
-      lm.style.display = "block";
-      lm.style.margin = "18px auto";
       var atEarliest = S.minYear != null && +cut.slice(0, 4) <= S.minYear;
       lm.disabled = atEarliest;
       lm.textContent = atEarliest ? "已追溯到有记录的最早年份" : "向前追溯 90 天";
     });
   }
 
-  /* ---------- archive view ---------- */
+  /* ---------- journal and archive views ---------- */
+
+  function isSearchView(route) { return route === "latest" || route === "journal"; }
+
+  // One toolbar and result list, two independent sets of search preferences.
+  var searchForms = {};
+  function switchSearchView(from, to) {
+    if (isSearchView(from)) {
+      searchForms[from] = { text: $("search").value, scope: S.searchScope,
+        range: S.yearRange, unread: S.unreadOnly };
+    }
+    if (!isSearchView(to)) return;
+    var form = searchForms[to] || {};
+    $("view-" + to).appendChild($("search-panel"));
+    $("journal-chips").hidden = to === "journal";
+    $("search").placeholder = to === "journal" ? "在本刊搜索，回车查关键词" : "输入检索词，回车搜索";
+    $("search").value = form.text || "";
+    S.query = $("search").value.trim().toLowerCase();
+    S.searchScope = $("search-scope").value = form.scope || "full";
+    S.yearRange = form.range || "";
+    S.unreadOnly = $("unread-only").checked = !!form.unread;
+    if (to === "journal") {
+      S.journalSlug = $("journal-select").value;
+    }
+    setSearchYears(to);
+  }
+
+  function setSearchYears(route) {
+    var sel = $("search-years");
+    var previous = sel.querySelector("optgroup");
+    if (previous) previous.remove();
+    var j = S.jBySlug[S.journalSlug];
+    if (route === "journal" && j) {
+      var group = document.createElement("optgroup");
+      group.label = "指定年份";
+      Object.keys(j.years || {}).sort().reverse().forEach(function (y) {
+        var age = new Date().getFullYear() - Number(y);
+        group.appendChild(new Option(y + " 年", age + ":" + age));
+      });
+      sel.appendChild(group);
+    }
+    sel.value = S.yearRange;
+    if (sel.selectedIndex < 0) S.yearRange = sel.value = "";
+  }
+
+  function renderBrowse() {
+    if (S.route === "latest") return renderLatest();
+    if (S.route !== "journal") return;
+    cancelSearch();
+    stopTitles();
+    S.semActive = false;
+    S.mode = "browse";
+    var generation = S.latestGeneration = (S.latestGeneration || 0) + 1;
+    var container = $("latest-list"), j = S.jBySlug[S.journalSlug];
+    $("load-more").hidden = true;
+    $("stats").textContent = "";
+    var years = Object.keys(j && j.years || {}).sort();
+    var total = years.reduce(function (n, y) { return n + j.years[y]; }, 0);
+    $("journal-info").textContent = years.length
+      ? "本刊收录 " + years[0] + (years.length > 1 ? "–" + years[years.length - 1] : "") +
+        " 年 · " + total.toLocaleString("zh-CN") + " 条题录" +
+        (j.backfill_until ? " · 往期补录中" : "") + " · 语义搜索支持中英文，按标题匹配"
+      : "本刊暂无题录";
+    var pairs = semScopePairs().sort(function (a, b) { return +b[1] - +a[1]; });
+    if (!pairs.length) { container.textContent = "所选时间范围内暂无题录。"; return; }
+    container.innerHTML = '<div class="loading">正在加载本刊题录…</div>';
+    var jmap = {}; jmap[j.slug] = j.name;
+    // Preview only the newest available year. Searches cover all selected years.
+    return loadShard(j.slug, pairs[0][1]).then(function (d) {
+      if (generation !== S.latestGeneration || S.mode !== "browse" || S.semActive) return;
+      if (!d) { container.textContent = "本刊题录加载失败，请刷新重试。"; return; }
+      d.forEach(function (w) { w._slug = j.slug; });
+      var recent = d.filter(function (w) { return passesFilters(w, true); })
+        .sort(function (a, b) { return b.d.localeCompare(a.d); }).slice(0, 12);
+      $("stats").textContent = pairs[0][1] + " 年预览 · " +
+        (S.unreadOnly ? "未读 " : "最近 ") + recent.length + " 条 · " +
+        (pairs.length === 1 ? "仅检索该年" : "检索覆盖 " + pairs.length + " 年");
+      renderGrouped(recent, container, jmap);
+      translateTitles(container);
+    });
+  }
 
   function initArchive() {
-    var sel = $("arc-journal");
-    sel.innerHTML = "";
+    var sel = $("arc-journal"), single = $("journal-select");
     S.manifest.journals.forEach(function (j) {
-      var o = document.createElement("option");
-      o.value = j.slug; o.textContent = j.name;
-      sel.appendChild(o);
+      sel.appendChild(new Option(j.name, j.slug));
+      single.appendChild(new Option(j.name, j.slug));
     });
+    if (soloJournal()) single.value = soloJournal();
+    single.onchange = function () {
+      S.journalSlug = single.value;
+      setSearchYears("journal");
+      renderBrowse();
+    };
+    $("to-journal").onclick = function () {
+      single.value = sel.value;
+      // Start with the entire journal when arriving from a year in the archive.
+      if (searchForms.journal) searchForms.journal.range = "";
+    };
+    $("to-archive").onclick = function () {
+      if (sel.value !== single.value) {
+        sel.value = single.value;
+        fillYears();
+      }
+      if (S.yearRange) {
+        var range = S.yearRange.split(":");
+        if (range[0] === range[1]) $("arc-year").value = String(new Date().getFullYear() - Number(range[0]));
+      }
+    };
     sel.onchange = fillYears;
     $("arc-year").onchange = renderArchive;
+    $("arc-unread").onchange = renderArchive;
     fillYears();
   }
 
   function fillYears() {
-    var slug = $("arc-journal").value;
-    var j = S.manifest.journals.filter(function (x) { return x.slug === slug; })[0];
+    var j = S.jBySlug[$("arc-journal").value];
     var ys = $("arc-year");
-    $("history-status").textContent = j.backfill_until
+    $("history-status").textContent = j && j.backfill_until
       ? j.backfill_until + " 及以前的题录正在分批补录。" : "";
     ys.innerHTML = "";
-    Object.keys(j.years || {}).sort().reverse().forEach(function (y) {
-      var o = document.createElement("option");
-      o.value = y; o.textContent = y + "（" + j.years[y] + " 条）";
-      ys.appendChild(o);
+    Object.keys(j && j.years || {}).sort().reverse().forEach(function (y) {
+      ys.appendChild(new Option(y + "（" + j.years[y] + " 条）", y));
     });
-    renderArchive();
+    if (S.route === "archive") renderArchive();
   }
 
+  var archiveGeneration = 0;
   function renderArchive() {
+    if (S.route !== "archive") return;
+    stopTitles();
+    var generation = ++archiveGeneration;
     var slug = $("arc-journal").value, year = $("arc-year").value;
     var container = $("archive-list");
     if (!slug || !year) { container.innerHTML = '<div class="empty">该刊暂无回溯数据</div>'; return; }
     container.innerHTML = '<div class="loading">正在加载题录…</div>';
-    var jmap = {}; jmap[slug] = $("arc-journal").selectedOptions[0].textContent;
-    loadShard(slug, year).then(function (d) {
-      if ($("arc-journal").value !== slug || $("arc-year").value !== year) return;
+    var jmap = {}; jmap[slug] = S.jBySlug[slug].name;
+    return loadShard(slug, year).then(function (d) {
+      if (generation !== archiveGeneration || S.route !== "archive") return;
       if (!d) { container.textContent = "该年度题录加载失败，请刷新重试。"; return; }
       d.forEach(function (w) { w._slug = slug; });
-      // Archive has its own journal selector, independent of the latest view.
-      renderGrouped(d.filter(function (w) { return !S.unreadOnly || !isRead(w.doi); }), container, jmap);
+      renderGrouped(d.filter(function (w) { return !$("arc-unread").checked || !isRead(w.doi); }), container, jmap);
+      translateTitles(container);
     });
   }
 
@@ -777,7 +887,7 @@
     readSaveTimer = setTimeout(saveRead, 2000);
     // "仅看未读" 模式下不立即重渲染：已读条目留在原地（变淡、带已读标），
     // 下次切换筛选/刷新页面时才被隐藏，避免读着读着文章消失。
-    if (S.unreadOnly && on) toast("已标为已读，刷新或重新勾选「仅看未读」后隐藏");
+    if (on && (S.route === "archive" ? $("arc-unread").checked : S.unreadOnly)) toast("已标为已读，刷新或重新勾选「仅看未读」后隐藏");
   }
 
   function saveRead() {
@@ -986,6 +1096,8 @@
       if (e.message === AI_OFFLINE || e.message === AI_LIMIT || e.message === AI_QUOTA ||
           e.message === "OpenAI 身份验证失败") {
         S.aiReady = false;
+        S.aiError = e.message;
+        S.reconnectOnVisit = e.message === AI_OFFLINE;
         aiStatus(e.message);
         if (route !== "status") toast(e.message);
       }
@@ -1014,18 +1126,25 @@
         throw new Error("本机模型配置与网站不一致，请更新本机服务。");
       }
       S.aiReady = true;
+      S.aiError = "";
+      S.reconnectOnVisit = false;
       var spent = Number(d.today_usd) || 0;
       aiStatus("已连接 · 今日交互费用估算 $" + spent.toFixed(4) +
         " / $" + Number(d.daily_limit).toFixed(2) + (spent >= d.daily_limit * 0.8 ? " · 接近本机上限" : ""));
       if (manual) toast("已连接本机 OpenAI 服务");
-      if (S.route === "latest" || S.route === "archive") translateTitles($(S.route + "-list"));
       return true;
     }).catch(function (e) {
       S.aiReady = false;
       aiStatus(e.message === AI_OFFLINE ? "未连接。请确认本机服务已启动，并允许本站访问本机网络。" : e.message);
-      if (manual) toast($("ai-status").textContent);
+      S.aiError = $("ai-status").textContent;
+      if (manual) toast(S.aiError);
       return false;
-    }).then(function (ok) { S.connecting = null; return ok; });
+    }).then(function (ok) {
+      S.connecting = null;
+      if (isSearchView(S.route)) translateTitles($("latest-list"));
+      if (S.route === "archive") translateTitles($("archive-list"));
+      return ok;
+    });
     return S.connecting;
   }
 
@@ -1039,10 +1158,15 @@
   /* ----- title auto-translation (batched, cached in this browser) ----- */
 
   var TITLE_ZH_KEY = "title_zh_terra_6_1_v1";
-  try { S.titleZh = JSON.parse(localStorage.getItem(TITLE_ZH_KEY) || "{}"); }
+  try {
+    S.titleZh = JSON.parse(localStorage.getItem(TITLE_ZH_KEY) || "{}") || {};
+    Object.keys(S.titleZh).forEach(function (doi) {
+      if (!/[\u3400-\u9fff]/.test(S.titleZh[doi])) delete S.titleZh[doi];
+    });
+  }
   catch (e) { S.titleZh = {}; }
-  var titleInflight = {};
-  var titleObservers = new Map();
+  var titleView = null;
+  var titleBusy = false;
 
   function persistTitleZh() {
     try { localStorage.setItem(TITLE_ZH_KEY, JSON.stringify(S.titleZh)); } catch (e) { /* quota */ }
@@ -1050,98 +1174,188 @@
 
   function fillTitleZh(entry, text) {
     var el = entry.querySelector(".title-zh");
-    if (el) { el.textContent = text; el.hidden = false; }
+    if (el) { el.classList.remove("pending"); el.textContent = text; el.hidden = false; }
+  }
+
+  function stopTitles() {
+    if (!titleView) return;
+    if (titleView.observer) titleView.observer.disconnect();
+    if (titleView.timer) clearTimeout(titleView.timer);
+    if (titleView.fallback) window.removeEventListener("scroll", titleView.fallback);
+    titleView.status.hidden = true;
+    titleView = null;
+  }
+
+  function titleStatus(view, message, action) {
+    var el = view.status;
+    el.hidden = !message;
+    el.textContent = message || "";
+    if (!action) return;
+    var btn = document.createElement("button");
+    btn.textContent = action;
+    btn.onclick = function () {
+      if (titleView !== view) return;
+      if (action === "开启自动翻译") {
+        localStorage.setItem("digest_auto_titles", "on");
+        $("ai-auto").checked = true;
+      }
+      if (!S.aiReady) {
+        titleStatus(view, "正在连接本机服务…");
+        connectAI(true);
+      } else translateTitles(view.container);
+    };
+    el.appendChild(btn);
+  }
+
+  function titleAvailability(view) {
+    if (typeof window !== "undefined" && window.__DIGEST_PREVIEW__) return false;
+    if (localStorage.getItem("digest_auto_titles") === "off") {
+      titleStatus(view, "标题自动翻译已关闭", "开启自动翻译");
+      return false;
+    }
+    if (S.aiReady) return true;
+    if (S.connecting) titleStatus(view, "正在连接本机翻译服务…");
+    else if (S.aiError === AI_LIMIT || S.aiError === AI_QUOTA) titleStatus(view, S.aiError);
+    else titleStatus(view, S.aiError || "自动翻译需连接本机服务", "连接本机服务");
+    return false;
   }
 
   function translateTitles(container) {
-    titleObservers.forEach(function (observer, owner) {
-      if (owner === container || !owner.isConnected) {
-        observer.disconnect();
-        titleObservers.delete(owner);
-      }
-    });
     var sec = container.closest("section");
-    if (sec && sec.hidden) return;   // only translate what is on screen
-    var entries = container.querySelectorAll(".entry");
-    entries.forEach(function (entry) {
-      var zh = S.titleZh[entry.dataset.doi];
-      if (zh) fillTitleZh(entry, zh);
+    if (sec && sec.hidden) return;
+    stopTitles();
+    var entries = [];
+    container.querySelectorAll(".entry").forEach(function (entry) {
+      var doi = entry.dataset.doi;
+      if (S.titleZh[doi]) fillTitleZh(entry, S.titleZh[doi]);
+      else if (S.workIndex[doi] && S.workIndex[doi].t) entries.push(entry);
     });
-    if (!S.aiReady || localStorage.getItem("digest_auto_titles") === "off") return;
-    // Large feeds can now contain thousands of titles. Translate near the reader.
-    if (entries.length > 10 && typeof IntersectionObserver !== "undefined") {
-      var observer = new IntersectionObserver(function (changes) {
-        var visible = [];
+    if (!entries.length) return;
+    var view = titleView = {
+      container: container, status: $(S.route === "archive" ? "archive-translation" : "search-translation"),
+      near: new Set(), attempts: new Map(), failed: new Set()
+    };
+    if (!titleAvailability(view)) return;
+    // Keep observing untranslated rows: leaving the viewport drops queued work.
+    if (typeof IntersectionObserver !== "undefined") {
+      view.observer = new IntersectionObserver(function (changes) {
+        if (view !== titleView) return;
         changes.forEach(function (change) {
-          if (!change.isIntersecting || !change.target.isConnected) return;
-          observer.unobserve(change.target);
-          visible.push(change.target);
+          if (change.isIntersecting) view.near.add(change.target);
+          else view.near.delete(change.target);
         });
-        if (visible.length && !(sec && sec.hidden)) translateBatch(visible);
-      }, { rootMargin: "800px 0px" });
-      titleObservers.set(container, observer);
-      entries.forEach(function (entry) {
-        if (!S.titleZh[entry.dataset.doi]) observer.observe(entry);
-      });
-      return;
+        pumpTitles();
+      }, { rootMargin: "480px 0px" });
+      entries.forEach(function (entry) { view.observer.observe(entry); });
+    } else {
+      // Limit the fallback to the reading position even on older browsers.
+      entries.forEach(function (entry) { view.near.add(entry); });
+      if (typeof window !== "undefined") {
+        view.fallback = pumpTitles;
+        window.addEventListener("scroll", view.fallback, { passive: true });
+      }
     }
-    translateBatch(entries);
+    // Warm the first screen immediately, including direct links to #archive.
+    entries.slice(0, 10).forEach(function (entry) {
+      if (nearReader(entry)) view.near.add(entry);
+    });
+    pumpTitles();
   }
 
-  function translateBatch(entries) {
-    var pending = [];
-    entries.forEach(function (entry) {
-      var doi = entry.dataset.doi;
-      var w = S.workIndex[doi];
-      if (!w || !w.t || S.titleZh[doi] || titleInflight[doi]) return;
-      titleInflight[doi] = true;
-      pending.push({ doi: doi, t: w.t });
+  function nearReader(entry) {
+    if (!entry.getBoundingClientRect) return true;
+    var rect = entry.getBoundingClientRect();
+    return rect.height > 0 && rect.bottom >= -480 && rect.top <= window.innerHeight + 480;
+  }
+
+  function titlePrompt(batch) {
+    return "把下列英文学术论文标题逐条翻译成简体中文，保持学术语气，专业术语准确。" +
+      "每条译文中最多挑选 3 个专业术语，以「中文（English）」的形式括注英文原词。括注必须紧跟在对应中文术语之后，绝不要集中到句末。" +
+      "示例：输入 The career advancement of street-level bureaucrats in China，正确：中国街头官僚（street-level bureaucrats）的职业晋升；错误：中国街头官僚的职业晋升（street-level bureaucrats）——括注被挪到句末，禁止这样输出。" +
+      "若译文直接保留了英文原词（如 EFL），则无需再括注；括号内只放英文原词或原形词组，不要加逗号、分号等标点，每条绝不超过 3 处括注，宁可少注也不要超过。" +
+      "输出格式：每行一条译文，以原序号加英文句点开头（如 1. 译文），序号与输入一一对应，" +
+      "不要输出任何解释或其他内容。\n\n" +
+      batch.map(function (b, k) { return (k + 1) + ". " + b.t; }).join("\n");
+  }
+
+  function acceptTitles(batch, text) {
+    var lines = text.trim().split(/\r?\n/).filter(function (l) { return l.trim(); });
+    var numbered = lines.map(function (line) {
+      return line.match(/^\s*(\d+)\s*[.．、)）:：]\s*(.+)$/);
     });
-    var i = 0;
-    function finishBatch(batch) {
-      batch.forEach(function (b) { delete titleInflight[b.doi]; });
-    }
-    function nextBatch() {
-      if (!S.aiReady || localStorage.getItem("digest_auto_titles") === "off") {
-        finishBatch(pending.slice(i));
-        return;
+    var byNumber = new Map();
+    numbered.forEach(function (m) {
+      if (m) byNumber.set(+m[1], byNumber.has(+m[1]) ? "" : m[2].trim());
+    });
+    batch.forEach(function (b, i) {
+      // Positional fallback is safe only for complete, entirely unnumbered output.
+      var zh = byNumber.size ? byNumber.get(i + 1) : (lines.length === batch.length && lines[i].trim());
+      if (!zh || !/[\u3400-\u9fff]/.test(zh)) return;
+      S.titleZh[b.doi] = zh;
+    });
+    persistTitleZh();
+  }
+
+  // A single queue across lists prevents a scrolling archive from flooding the bridge.
+  function pumpTitles() {
+    var view = titleView;
+    if (!view || view.timer) return;
+    var pending = new Map(), failed = false;
+    view.near.forEach(function (entry) {
+      var doi = entry.dataset.doi;
+      if (entry.isConnected === false || S.titleZh[doi]) {
+        if (S.titleZh[doi]) fillTitleZh(entry, S.titleZh[doi]);
+        if (view.observer) view.observer.unobserve(entry);
+        view.near.delete(entry);
+      } else if (nearReader(entry)) {
+        var exhausted = view.failed.has(doi);
+        var label = entry.querySelector(".title-zh");
+        if (label) {
+          label.classList.add("pending");
+          label.hidden = !S.aiReady;
+          var message = exhausted ? "标题暂未译出，可在列表顶部重试" : "正在翻译标题…";
+          if (label.textContent !== message) label.textContent = message;
+        }
+        if (exhausted) failed = true;
+        else pending.set(doi, { doi: doi, t: S.workIndex[doi].t });
       }
-      if (i >= pending.length) return;
-      var batch = pending.slice(i, i + 10); i += 10;
-      var prompt = "把下列英文学术论文标题逐条翻译成简体中文，保持学术语气，专业术语准确。" +
-        "每条译文中最多挑选 3 个专业术语，以「中文（English）」的形式括注英文原词。括注必须紧跟在对应中文术语之后，绝不要集中到句末。" +
-        "示例：输入 The career advancement of street-level bureaucrats in China，正确：中国街头官僚（street-level bureaucrats）的职业晋升；错误：中国街头官僚的职业晋升（street-level bureaucrats）——括注被挪到句末，禁止这样输出。" +
-        "若译文直接保留了英文原词（如 EFL），则无需再括注；括号内只放英文原词或原形词组，不要加逗号、分号等标点，每条绝不超过 3 处括注，宁可少注也不要超过。" +
-        "输出格式：每行一条译文，以原序号加英文句点开头（如 1. 译文），序号与输入一一对应，" +
-        "不要输出任何解释或其他内容。\n\n" +
-        batch.map(function (b, k) { return (k + 1) + ". " + b.t; }).join("\n");
-      trChat(prompt, "titles").then(function (text) {
-        var lines = text.split("\n");
-        batch.forEach(function (b, k) {
-          var zh = null;
-          for (var li = 0; li < lines.length; li++) {
-            var m = lines[li].match(/^\s*(\d+)\s*[.、)）:：]\s*(.+)$/);
-            if (m && parseInt(m[1], 10) === k + 1) { zh = m[2].trim(); break; }
-          }
-          if (!zh && lines.length === batch.length) {
-            zh = lines[k].replace(/^\s*\d+\s*[.、)）:：]\s*/, "").trim();
-          }
-          if (zh) {
-            S.titleZh[b.doi] = zh;
-            document.querySelectorAll('.entry[data-doi="' + CSS.escape(b.doi) + '"]').forEach(function (entry) {
-              fillTitleZh(entry, zh);
-            });
-          }
-        });
-        persistTitleZh();
-        finishBatch(batch);
-      }).catch(function () {
-        finishBatch(batch);   // allow retry on next render
-      }).then(function () {
-        setTimeout(nextBatch, 250);
-      });
+    });
+    if (!titleAvailability(view)) return;
+    if (!pending.size) {
+      if (failed) titleStatus(view, "部分标题暂未译出", "重试翻译");
+      else titleStatus(view, "");
+      return;
     }
-    nextBatch();
+    titleStatus(view, "正在翻译附近的 " + pending.size + " 个标题…");
+    if (titleBusy) return;
+    var batch = Array.from(pending.values()).slice(0, 10);
+    batch.forEach(function (b) { view.attempts.set(b.doi, (view.attempts.get(b.doi) || 0) + 1); });
+    titleBusy = true;
+    trChat(titlePrompt(batch), "titles").then(function (text) {
+      acceptTitles(batch, text);
+    }).catch(function (e) {
+      if (/^HTTP 4/.test(e.message)) batch.forEach(function (b) { view.attempts.set(b.doi, 2); });
+    }).finally(function () {
+      titleBusy = false;
+      if (view !== titleView) { pumpTitles(); return; }
+      var retry = false;
+      batch.forEach(function (b) {
+        if (S.titleZh[b.doi]) return;
+        if (view.attempts.get(b.doi) < 2) retry = true;
+        else view.failed.add(b.doi);
+      });
+      if (retry && S.aiReady) {
+        view.near.forEach(function (entry) {
+          var zh = S.titleZh[entry.dataset.doi];
+          if (zh) fillTitleZh(entry, zh);
+        });
+        titleStatus(view, "正在重试未译出的标题…");
+        view.timer = setTimeout(function () {
+          view.timer = null;
+          if (titleView === view) pumpTitles();
+        }, 1500);
+      } else pumpTitles();
+    });
   }
 
   /* ----- abstract: sentence-by-sentence EN/ZH with term annotations ----- */
@@ -1209,16 +1423,43 @@
   /* ---------- keyword search (button-triggered; full corpus in scope) ---------- */
 
   var SEARCH_CAP = 300;
+  var activeSearch = null;
+
+  function cancelSearch() {
+    if (!activeSearch) return;
+    activeSearch = null;
+    $("kw-btn").disabled = $("sem-btn").disabled = false;
+    $("toast").hidden = true;
+  }
+
+  function beginSearch() {
+    var current = {};
+    activeSearch = current;
+    $("kw-btn").disabled = $("sem-btn").disabled = true;
+    return function () { return activeSearch === current; };
+  }
+
+  function showResults(html, stats, semantic, unavailable) {
+    S.mode = "search";
+    S.semActive = semantic;
+    $("load-more").hidden = true;
+    $("latest-list").innerHTML = html;
+    $("stats").textContent = stats;
+    $("sem-exit").onclick = renderBrowse;
+    cancelSearch();
+    toast(unavailable ? "搜索结果可能不完整" : (semantic ? "语义搜索完成" : "搜索完成"));
+    translateTitles($("latest-list"));
+  }
 
   // Each worker waits for its current shard before taking another one.
-  function loadSearchPairs(pairs, visit, onProgress) {
+  function loadSearchPairs(pairs, visit, onProgress, current) {
     var next = 0, done = 0;
     function worker() {
-      if (next >= pairs.length) return Promise.resolve();
+      if (!current() || next >= pairs.length) return Promise.resolve();
       var pair = pairs[next++];
       return Promise.resolve().then(function () { return visit(pair); }).then(function () {
         done++;
-        if (onProgress) onProgress(done, pairs.length);
+        if (current() && onProgress) onProgress(done, pairs.length);
         return worker();
       });
     }
@@ -1232,10 +1473,11 @@
     if (!q) { toast("先在搜索框输入查询词"); return; }
     var pairs = semScopePairs();   // 期刊筛选 + 时间段，与语义搜索同口径
     if (!pairs.length) { toast("当前筛选范围内没有数据"); return; }
-    var btn = $("kw-btn");
-    btn.disabled = true;
+    var current = beginSearch();
+    toast("正在搜索题录…", true);
     var hits = [], scanned = 0, unavailable = 0;
     function finish() {
+      if (!current()) return;
       hits.sort(function (a, b) { return a.d < b.d ? 1 : -1; });
       var jmap = {};
       S.manifest.journals.forEach(function (j) { jmap[j.slug] = j.name; });
@@ -1245,21 +1487,18 @@
         ' <button id="sem-exit">退出搜索</button></div>';
       shown.forEach(function (w) {
         w._j = jmap[w._slug] || "";
+        w._score = null;
         w._showDate = true;
         S.workIndex[w.doi] = w;
         html += entryHtml(w, w._j);
       });
-      $("latest-list").innerHTML = html;
-      S.mode = "search";
-      $("stats").textContent = "搜索模式 · 扫描 " + scanned + " 条" +
-        (unavailable ? " · 有 " + unavailable + " 份题录加载失败，请重新搜索" : " · 退出后返回浏览");
-      translateTitles($("latest-list"));
-      $("sem-exit").onclick = function () { renderLatest(); };
-      btn.disabled = false;
-      toast(unavailable ? "搜索结果可能不完整" : "搜索完成");
+      showResults(html, "搜索模式 · 扫描 " + scanned + " 条" +
+        (unavailable ? " · 有 " + unavailable + " 份题录加载失败，请重新搜索" : " · 退出后返回浏览"),
+        false, unavailable);
     }
     return loadSearchPairs(pairs, function (p) {
       return loadShard(p[0], p[1]).then(function (d) {
+        if (!current()) return;
         if (!d) { unavailable++; return; }
         d.forEach(function (w) {
           w._slug = p[0];
@@ -1269,8 +1508,9 @@
       });
     }, function (done, total) {
       if (done % 10 === 0) toast("加载数据分片 " + done + "/" + total + "…", true);
-    }).then(finish).catch(function (e) {
-      btn.disabled = false;
+    }, current).then(finish).catch(function (e) {
+      if (!current()) return;
+      cancelSearch();
       toast("搜索失败：" + e.message);
     });
   }
@@ -1286,11 +1526,11 @@
   function semScopePairs() {
     // [(slug, year)] honouring the journal filter and the year-range selector
     var cur = new Date().getFullYear();
-    var lo = 0, hi = 9999;
+    var lo = -Infinity, hi = Infinity;
     if (S.yearRange) { var p = S.yearRange.split(":"); lo = +p[0]; hi = +p[1]; }
     var pairs = [];
     S.manifest.journals.forEach(function (j) {
-      if (S.activeJournals && !S.activeJournals.has(j.slug)) return;
+      if (!includesJournal(j.slug)) return;
       Object.keys(j.years || {}).forEach(function (y) {
         var age = cur - (+y);
         if (age >= lo && age <= hi) pairs.push([j.slug, y]);
@@ -1310,15 +1550,15 @@
       toast("语义索引正在更新，请刷新重试");
       return;
     }
-    var btn = $("sem-btn");
-    btn.disabled = true;
     var pairs = semScopePairs();
-    if (!pairs.length) { toast("当前筛选范围内没有数据"); btn.disabled = false; return; }
+    if (!pairs.length) { toast("当前筛选范围内没有数据"); return; }
+    var current = beginSearch();
     toast("正在理解查询语义…", true);
     var scope = pairs.map(function (p) {
       return [p[0], p[1], (S.jBySlug[p[0]].vectors || {})[p[1]] || ""];
     });
     return aiCall("embeddings", { text: q, scope: scope }).then(function (res) {
+      if (!current()) return;
       if (res.model !== AI_MODEL || res.dim !== 1024 || !Array.isArray(res.hits) ||
           !Array.isArray(res.missing)) throw new Error("检索模型与索引不一致");
       var qv = res.embedding, dim = res.dim, scanned = res.scanned, top = [], unavailable = 0;
@@ -1349,6 +1589,7 @@
         }
       }
       function finish() {
+        if (!current()) return;
         top = top.filter(function (r) { return !S.unreadOnly || !isRead(r.doi); });
         top.sort(function (a, b) { return b.score - a.score; });
         top = top.slice(0, KEEP);
@@ -1357,7 +1598,8 @@
         return loadSearchPairs(Object.keys(shardsNeeded), function (k) {
           var p = k.split("/");
           return loadShard(p[0], p[1]).then(function (d) { if (!d) unavailable++; });
-        }).then(function () {
+        }, null, current).then(function () {
+          if (!current()) return;
           var jmap = {};
           S.manifest.journals.forEach(function (j) { jmap[j.slug] = j.name; });
           var entries = "", shown = 0;
@@ -1377,15 +1619,9 @@
           var html = '<div class="sem-banner">语义搜索：「' + esc(q) + '」 · 已扫描 ' +
             scanned + ' 条标题 · 按相关度取前 ' + shown +
             ' 条 <button id="sem-exit">退出语义搜索</button></div>' + entries;
-          $("latest-list").innerHTML = html;
-          S.semActive = true;
-          $("stats").textContent = unavailable
+          showResults(html, unavailable
             ? "有 " + unavailable + " 份索引或题录未加载，结果可能不完整，请稍后重试"
-            : "语义搜索模式 · 退出后返回普通列表";
-          translateTitles($("latest-list"));
-          $("sem-exit").onclick = function () { renderLatest(); };
-          btn.disabled = false;
-          toast(unavailable ? "搜索结果可能不完整" : "语义搜索完成");
+            : "语义搜索模式 · 退出后返回普通列表", true, unavailable);
         });
       }
       return loadSearchPairs(pairs, function (p) {
@@ -1394,9 +1630,10 @@
           .catch(function () { unavailable++; });
       }, function (done, total) {
         if (done % 10 === 0) toast("加载向量分片 " + done + "/" + total + "…", true);
-      }).then(finish);
+      }, current).then(finish);
     }).catch(function (e) {
-      btn.disabled = false;
+      if (!current()) return;
+      cancelSearch();
       toast("语义搜索失败：" + e.message);
     });
   }
@@ -1500,13 +1737,20 @@
   function route() {
     var r = (location.hash || "#latest").slice(1);
     if (ROUTES.indexOf(r) < 0) r = "latest";
+    cancelSearch();
+    stopTitles();
+    S.latestGeneration = (S.latestGeneration || 0) + 1;
+    archiveGeneration++;
+    switchSearchView(S.route, r);
     S.route = r;
     ROUTES.forEach(function (v) { $("view-" + v).hidden = v !== r; });
     document.querySelectorAll("nav a").forEach(function (a) {
       a.classList.toggle("active", a.dataset.route === r);
     });
-    if (r === "latest") renderLatest();
+    if (isSearchView(r)) renderBrowse();
     if (r === "archive") renderArchive();
+    if ((isSearchView(r) || r === "archive") && S.reconnectOnVisit &&
+        localStorage.getItem("digest_local_ai") === "on") connectAI(false);
     if (r === "favs") renderFavs();
     if (r === "notes") renderNotes();
     if (r === "admin") {
@@ -1547,24 +1791,25 @@
         renderLatest();
       });
       $("search").addEventListener("input", function () {
+        cancelSearch();
         S.query = this.value.trim().toLowerCase();   // 仅记录，不触发搜索
       });
       $("search").addEventListener("keydown", function (e) {
-        if (e.key === "Enter") { e.preventDefault(); runKeywordSearch(); }
+        if (e.key === "Enter" && !e.isComposing && !activeSearch) { e.preventDefault(); runKeywordSearch(); }
       });
       $("kw-btn").addEventListener("click", runKeywordSearch);
       $("search-scope").addEventListener("change", function () {
         S.searchScope = this.value;
-        renderLatest(); renderArchive();
+        renderBrowse();
       });
       $("search-years").addEventListener("change", function () {
         S.yearRange = this.value;
-        renderLatest(); renderArchive();
+        renderBrowse();
       });
       $("sem-btn").addEventListener("click", runSemantic);
       $("unread-only").addEventListener("change", function () {
         S.unreadOnly = this.checked;
-        renderLatest(); renderArchive();
+        renderBrowse();
       });
       window.addEventListener("hashchange", route);
       route();

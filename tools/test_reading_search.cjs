@@ -9,7 +9,7 @@ const source = fs.readFileSync(sourcePath, 'utf8');
 const marker = '  /* ---------- global event delegation ---------- */';
 assert.equal(source.split(marker).length, 2, 'Locate the application logic without booting the site');
 const instrumented = source.slice(0, source.indexOf(marker)) +
-  '\n globalThis.testApi = {S, runKeywordSearch, runSemantic, translateEntry, loadPersonalData, saveRecords, requireSync, saveRead, renderFavs, renderNotes};\n})();';
+  '\n globalThis.testApi = {S, translateTitles, renderArchive, renderBrowse, runKeywordSearch, runSemantic, translateEntry, loadPersonalData, saveRecords, requireSync, saveRead, renderFavs, renderNotes};\n})();';
 const pause = () => new Promise(resolve => setTimeout(resolve, 2));
 const response = (data, status = 200) => ({ok: status < 400, status, json: async () => data});
 
@@ -21,7 +21,7 @@ function harness(handler = () => { throw new Error('Unexpected request'); }) {
     if (!nodes.has(id)) nodes.set(id, {
       textContent: '', innerHTML: '', hidden: false, disabled: false, dataset: {},
       classList: {toggle() {}}, querySelectorAll: () => [], closest: () => null,
-      addEventListener() {}
+      appendChild(child) { this.child = child; }, addEventListener() {}
     });
     return nodes.get(id);
   }
@@ -30,7 +30,7 @@ function harness(handler = () => { throw new Error('Unexpected request'); }) {
   const peak = {data: 0, embeddings: 0};
   const context = vm.createContext({
     document: {
-      getElementById: node, addEventListener() {},
+      getElementById: node, createElement: () => ({}), addEventListener() {},
       querySelectorAll: () => entries
     },
     localStorage: {getItem: key => storage.get(key) || null, setItem: (k, v) => storage.set(k, v)},
@@ -64,7 +64,7 @@ function harness(handler = () => { throw new Error('Unexpected request'); }) {
     entries.push(entry);
     return {doi, btn, box, readButton};
   }
-  return {api, node, calls, peak, configureKey, translationEntry, storage};
+  return {api, node, calls, peak, configureKey, translationEntry, storage, context};
 }
 
 test('a guest can open the site without reading or writing personal files', async () => {
@@ -355,4 +355,189 @@ test('an exhausted quota halts retries without marking an article read', async (
   assert.equal(h.calls.length, 1);
   assert.equal(h.api.S.read.items.length, 0);
   assert.match(h.node('ai-status').textContent, /额度不足/);
+});
+
+function singleJournal(h, data) {
+  const s = h.api.S;
+  const year = String(new Date().getFullYear());
+  const other = {slug: 'other', name: 'Another Journal', years: {[year]: 1}};
+  s.jBySlug.other = other;
+  s.manifest.journals.push(other);
+  s.activeJournals = new Set(['other']);
+  s.route = 'journal';
+  s.journalSlug = 'test';
+  data.set('data/other/' + year + '.json', [{doi: '10.test/other', t: 'Other accountability',
+    a: [], d: year + '-01-01'}]);
+  return s;
+}
+
+test('single journal uses all its own years, supports an exact year and preserves latest scope', async () => {
+  const h = harness(url => response(data.get(url)));
+  const data = corpus(h, 13, 1);
+  const s = singleJournal(h, data);
+  s.unreadOnly = true;
+  await h.api.runKeywordSearch();
+  assert.match(h.node('latest-list').innerHTML, /命中 12 条/);
+  assert.equal(h.calls.length, 13);
+  assert.ok(h.calls.every(c => c.url.startsWith('data/test/')));
+  assert.equal(h.peak.data, 6);
+  s.yearRange = '7:7';
+  s.query = 'synthetic';
+  s.searchScope = 'title';
+  await h.api.runKeywordSearch();
+  assert.match(h.node('latest-list').innerHTML, /命中 1 条/);
+  assert.match(h.node('latest-list').innerHTML, /article-7/);
+  assert.equal(h.calls.length, 13, 'reuses cached data');
+  s.route = 'latest'; s.query = 'accountability'; s.yearRange = '';
+  await h.api.runKeywordSearch();
+  assert.match(h.node('latest-list').innerHTML, /Another Journal/);
+  assert.doesNotMatch(h.node('latest-list').innerHTML, /Synthetic Journal/);
+});
+
+test('single journal semantic query sends only selected years and honors unread before display', async () => {
+  let scope;
+  const h = harness((url, opt) => {
+    if (!url.endsWith('/embeddings')) return response(data.get(url));
+    scope = JSON.parse(opt.body).scope;
+    return response({model:'text-embedding-3-large',dim:1024,scanned:2,missing:[],
+      hits:[[1,'10.test/article-0',0.89],[0,'10.test/article-1',0.77]]});
+  });
+  const data = corpus(h, 12, 1);
+  const s = singleJournal(h, data);
+  s.unreadOnly = true; s.yearRange = '0:1'; h.configureKey();
+  await h.api.runSemantic();
+  const year = new Date().getFullYear();
+  assert.deepEqual(scope, [['test',String(year-1),''],['test',String(year),'']]);
+  assert.match(h.node('latest-list').innerHTML, /相关度 0.77/);
+  assert.doesNotMatch(h.node('latest-list').innerHTML, /article-0|Another Journal/);
+  assert.equal(h.calls.length, 2);
+});
+
+test('changing journals discards stale semantic and keyword results and stops scheduling more years', async () => {
+  for (const method of ['runKeywordSearch','runSemantic']) {
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const h = harness(async url => {
+      if (!url.includes('/other/')) await blocked;
+      return url.endsWith('/embeddings') ? mockEmbedding(data) : response(data.get(url));
+    });
+    const data = corpus(h, 30);
+    const s = singleJournal(h, data);
+    h.configureKey();
+    const first = h.api[method]();
+    await pause();
+    s.journalSlug = 'other';
+    await h.api.renderBrowse();
+    release();
+    await first;
+    assert.match(h.node('latest-list').innerHTML, /Another Journal/);
+    assert.doesNotMatch(h.node('latest-list').innerHTML, /搜索|Synthetic Journal/);
+    assert.ok(h.calls.length <= (method === 'runSemantic' ? 2 : 7));
+    assert.equal(h.node('sem-btn').disabled, false);
+  }
+});
+
+test('concurrent archive and journal reads share a shard without rendering a hidden archive', async () => {
+  const h = harness(url => response(data.get(url)));
+  const data = corpus(h, 2);
+  const s = singleJournal(h, data);
+  s.route = 'archive';
+  h.node('arc-journal').value = 'test';
+  h.node('arc-year').value = String(new Date().getFullYear());
+  const first = h.api.renderArchive();
+  s.route = 'journal';
+  await Promise.all([first, h.api.renderBrowse()]);
+  assert.equal(h.calls.length, 1);
+  assert.doesNotMatch(h.node('archive-list').innerHTML, /Synthetic Journal/);
+  assert.match(h.node('latest-list').innerHTML, /Synthetic Journal/);
+});
+
+function titleFixture(handler, n = 2) {
+  const h = harness((url, options) => handler(JSON.parse(options.body), url));
+  const s = h.api.S;
+  s.route = 'archive';
+  h.configureKey();
+  h.context.setTimeout = (fn, ms) => ms === 1500 ? setTimeout(fn, 1) : 0;
+  const entries = Array.from({length:n}, (_, i) => {
+    const doi = '10.test/title-' + i;
+    s.workIndex[doi] = {doi, t: 'Example ' + i};
+    const label = {hidden:true, classList:{add(){}, remove(){}}};
+    return {dataset:{doi}, label, querySelector: () => label, isConnected:true};
+  });
+  const list = h.node('archive-list');
+  list.querySelectorAll = () => entries;
+  return {h, s, list, entries, status: h.node('archive-translation')};
+}
+
+async function waitFor(test) {
+  const until = Date.now() + 1500;
+  while (!test() && Date.now() < until) await pause();
+  assert.ok(test(), 'Expected UI state was not reached');
+}
+
+test('archive translates automatically, retries only missing positions, and reuses the DOI cache', async () => {
+  const calls = [];
+  const {h,s,list,entries,status} = titleFixture(body => {
+    calls.push(body);
+    return response({text: calls.length === 1 ? '2. 乙文\n3. 丙文' : '1. 甲文'});
+  }, 3);
+  h.api.translateTitles(list);
+  assert.match(status.textContent, /正在翻译/);
+  await waitFor(() => status.hidden);
+  assert.deepEqual(entries.map(x => x.label.textContent), ['甲文','乙文','丙文']);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].kind, 'titles');
+  assert.match(calls[1].text, /Example 0/);
+  assert.doesNotMatch(calls[1].text, /Example [12]/);
+  assert.equal(s.read.items.length, 0);
+  s.route = 'journal';
+  entries[0].label.hidden = true;
+  h.api.translateTitles(list);
+  assert.equal(entries[0].label.hidden, false);
+  assert.equal(h.calls.length, 2);
+});
+
+test('archive retries a temporary failure once, exposes manual retry and stops at quota', async () => {
+  let code = 503;
+  const {h,list,status,entries} = titleFixture(() => response({text:'1. 标题'},code),1);
+  h.api.translateTitles(list);
+  await waitFor(() => status.child);
+  assert.equal(h.calls.length, 2);
+  assert.equal(status.child.textContent, '重试翻译');
+  code = 200;
+  status.child.onclick();
+  await waitFor(() => status.hidden);
+  assert.equal(entries[0].label.textContent, '标题');
+  const capped = titleFixture(() => response({},409));
+  capped.h.api.translateTitles(capped.list);
+  await waitFor(() => !capped.s.aiReady);
+  assert.match(capped.status.textContent, /费用保护上限/);
+  assert.equal(capped.h.calls.length, 1);
+  assert.equal(capped.s.read.items.length, 0);
+});
+
+test('late archive translations populate the active list without duplicate requests or offscreen work', async () => {
+  let onChange;
+  const {h,s,list,entries} = titleFixture(() => response({text:'1. 译文'}),12);
+  h.context.window = {innerHeight:800};
+  h.context.IntersectionObserver = class {
+    constructor(cb) { onChange = cb; }
+    observe() {} disconnect() {} unobserve() {}
+  };
+  let visible = 0;
+  entries.forEach((entry,i) => {
+    entry.getBoundingClientRect = () => ({height:100, top: i===visible ? 100 : 3000, bottom:3200});
+  });
+  h.api.translateTitles(list);
+  s.route = 'journal';
+  const target = h.node('latest-list');
+  target.querySelectorAll = () => entries;
+  h.api.translateTitles(target);
+  await waitFor(() => entries[0].label.textContent === '译文');
+  assert.equal(h.calls.length, 1);
+  visible = 11;
+  onChange([{target:entries[11],isIntersecting:true},{target:entries[0],isIntersecting:false}]);
+  await waitFor(() => entries[11].label.textContent === '译文');
+  assert.equal(h.calls.length, 2);
+  assert.equal(Object.keys(s.titleZh).length, 2);
 });
