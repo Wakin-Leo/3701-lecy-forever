@@ -8,9 +8,9 @@
   var ROUTES = ["latest", "archive", "favs", "notes", "admin"];
 
   /* field taxonomy: slug -> field key */
-  var FIELD_ORDER = ["pa", "polisci", "psych", "ling", "crisis", "management", "other"];
+  var FIELD_ORDER = ["pa", "polisci", "psych", "ling", "crisis", "other"];
   var FIELD_LABEL = { pa: "PA", polisci: "政治学", psych: "心理学", ling: "语言学", crisis: "危机应对",
-    management: "管理科学", other: "其他" };
+    other: "其他" };
   var JFIELD = {
     "pub-admin": "pa", "par": "pa", "pmr": "pa", "governance": "pa", "jpart": "pa",
     "ppmg": "pa", "reg-gov": "pa", "policy-sci": "pa", "policy-politics": "pa",
@@ -20,7 +20,7 @@
     "apsr": "polisci", "ajps": "polisci", "jop": "polisci",
     "jesp": "psych", "johp": "psych", "aropob": "psych", "chb": "psych",
     "arpsych": "psych", "cognition": "psych", "bjsp": "psych", "jpsp": "psych",
-    "bjp": "psych", "jepg": "psych", "mgmt-sci": "management",
+    "bjp": "psych", "jepg": "psych",
     "das": "ling", "jlp": "ling", "appl-ling": "ling", "ling-typ": "ling",
     "appl-corpus-ling": "ling", "j-socioling": "ling", "cds": "ling",
     "jlsp": "ling", "ijld": "ling", "discourse-edu": "ling",

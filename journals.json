@@ -39,7 +39,6 @@
     { "slug": "aropob", "name": "Annual Review of Organizational Psychology and Organizational Behavior", "issns": ["2327-0608", "2327-0616"], "publisher": "Annual Reviews" },
     { "slug": "giq", "name": "Government Information Quarterly", "issns": ["0740-624X", "1872-9517"], "publisher": "Elsevier" },
     { "slug": "chb", "name": "Computers in Human Behavior", "issns": ["0747-5632", "1873-7692"], "publisher": "Elsevier" },
-    { "slug": "mgmt-sci", "name": "Management Science", "issns": ["0025-1909", "1526-5501"], "publisher": "INFORMS" },
     { "slug": "arpa", "name": "The American Review of Public Administration", "issns": ["0275-0740", "1552-3357"], "publisher": "SAGE" },
     { "slug": "arpsych", "name": "Annual Review of Psychology", "issns": ["0066-4308", "1545-2085"], "publisher": "Annual Reviews" },
     { "slug": "bjps", "name": "British Journal of Political Science", "issns": ["0007-1234", "1469-2112"], "publisher": "Cambridge University Press" },
