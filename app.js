@@ -221,7 +221,7 @@
     return '<div class="entry' + (read ? " is-read" : "") + '" style="--jc:' + color + '" data-doi="' + esc(w.doi) + '">' +
       '<button class="read-toggle' + (read ? " on" : "") + '" data-doi="' + esc(w.doi) +
       '" title="' + (read ? "取消已读" : "标为已读") + '">' + (read ? "已读" : "标为已读") + "</button>" +
-      '<div class="entry-title">' + esc(w.t) + '</div><div class="title-zh" hidden></div>' +
+      '<div class="entry-title">' + esc(w.t || '来源未提供标题') + '</div><div class="title-zh" hidden></div>' +
       '<div class="entry-meta"><span class="jtag"><span class="dot"></span>' + esc(journalName) + "</span>" +
       (w._showDate ? '<span class="entry-date">' + esc(w.d) + "</span>" : "") +
       (w._score != null ? '<span class="sem-score">相关度 ' + w._score.toFixed(2) + "</span>" : "") +
@@ -937,27 +937,12 @@
       location.reload();
     };
 
-    // translation settings
-    var preset = $("tr-preset"), customRow = $("tr-custom-row");
-    preset.value = localStorage.getItem("tr_provider") || "glm";
-    $("tr-base").value = localStorage.getItem("tr_base") || "";
-    $("tr-model").value = localStorage.getItem("tr_model") || "";
-    $("tr-key").value = localStorage.getItem("tr_key") || "";
-    customRow.hidden = preset.value !== "custom";
-    preset.onchange = function () { customRow.hidden = preset.value !== "custom"; };
-    $("save-tr").onclick = function () {
-      var st = $("tr-status");
-      var key = $("tr-key").value.trim();
-      if (!key) { st.textContent = "请粘贴 API Key"; return; }
-      if (preset.value === "custom" && (!$("tr-base").value.trim() || !$("tr-model").value.trim())) {
-        st.textContent = "自定义接口需要填写接口地址和模型名"; return;
-      }
-      localStorage.setItem("tr_provider", preset.value);
-      localStorage.setItem("tr_base", $("tr-base").value.trim());
-      localStorage.setItem("tr_model", $("tr-model").value.trim());
-      localStorage.setItem("tr_key", key);
-      st.textContent = "已保存，回到文献列表即可使用翻译。";
+    $("ai-connect").onclick = function () { connectAI(true); };
+    $("ai-auto").checked = localStorage.getItem("digest_auto_titles") !== "off";
+    $("ai-auto").onchange = function () {
+      localStorage.setItem("digest_auto_titles", this.checked ? "on" : "off");
     };
+    if (S.aiReady) connectAI(false);
 
     $("add-search").onclick = function () {
       var q = $("add-query").value.trim();
@@ -1005,7 +990,7 @@
         return ghPutRaw("journals.json", JSON.stringify({ journals: S.adminList }, null, 2),
           f && f.sha, "journals: update watchlist");
       }).then(function () {
-        st.textContent = "已保存。后台任务会在下一次运行时生效；新增期刊的历史回溯完成后即出现在网站上。";
+        st.textContent = "已保存。后台任务会在下一次运行时生效；新增期刊先收录近期文章，再分批补录往期。";
       }).catch(function (e) {
         st.textContent = "保存失败：" + e.message + "（检查令牌权限）";
       });
@@ -1014,47 +999,78 @@
 
   /* ---------- translation ---------- */
 
-  var TR_PRESETS = {
-    glm: { base: "https://open.bigmodel.cn/api/paas/v4/chat/completions", model: "glm-4-flash" },
-    siliconflow: { base: "https://api.siliconflow.cn/v1/chat/completions", model: "deepseek-ai/DeepSeek-V4-Flash" }
-  };
+  // The browser never receives the OpenAI credential. Only the local owner
+  // bridge can perform inference. Legacy provider settings stay untouched.
+  var AI_MODEL = "text-embedding-3-large";
+  var AI_HOST = "http://127.0.0.1:18736/";
+  var AI_OFFLINE = "请在「期刊管理」中连接本机 OpenAI 服务";
+  var AI_LIMIT = "已达到本机今日费用保护上限，翻译和语义检索暂停";
+  var AI_QUOTA = "OpenAI 可用额度不足，请检查项目账单";
 
-  function trConfig() {
-    var p = localStorage.getItem("tr_provider") || "glm";
-    var key = localStorage.getItem("tr_key") || "";
-    var cfg = TR_PRESETS[p] || {
-      base: localStorage.getItem("tr_base") || "",
-      model: localStorage.getItem("tr_model") || ""
-    };
-    return { base: cfg.base, model: cfg.model, key: key };
+  function aiStatus(message) {
+    $("ai-status").textContent = message;
   }
 
-  function trChat(cfg, prompt) {
-    var body = {
-      model: cfg.model,
-      messages: [{ role: "user", content: prompt }],
-      temperature: 0.2
-    };
-    // SiliconFlow hybrid-thinking models default to thinking on, which is slow;
-    // disable it explicitly (ignored harmlessly by providers that don't know it)
-    if (cfg.base.indexOf("siliconflow.cn") >= 0) body.enable_thinking = false;
-    return fetch(cfg.base, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + cfg.key },
-      body: JSON.stringify(body)
-    }).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
-    }).then(function (d) {
-      var text = d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
-      if (!text) throw new Error("返回内容为空");
-      return text.trim();
+  function aiCall(route, payload) {
+    return fetch(AI_HOST + route, {
+      method: "POST", mode: "cors", credentials: "omit", redirect: "error",
+      referrerPolicy: "no-referrer", targetAddressSpace: "loopback",
+      headers: { "Content-Type": "application/json", "X-Digest": "3701-lecy-forever" },
+      body: JSON.stringify(payload)
+    }).catch(function () { throw new Error(AI_OFFLINE); }).then(function (r) {
+      if (r.ok) return r.json();
+      var msg = {401: "OpenAI 身份验证失败", 402: AI_QUOTA, 409: AI_LIMIT,
+        429: "OpenAI 请求较多，请稍后重试", 422: "译文不完整，请缩短原文后重试"}[r.status];
+      throw new Error(msg || "HTTP " + r.status);
+    }).catch(function (e) {
+      if (e.message === AI_OFFLINE || e.message === AI_LIMIT || e.message === AI_QUOTA ||
+          e.message === "OpenAI 身份验证失败") {
+        S.aiReady = false;
+        aiStatus(e.message);
+        if (route !== "status") toast(e.message);
+      }
+      throw e;
+    });
+  }
+
+  function connectAI(manual) {
+    if (window.__DIGEST_PREVIEW__) {
+      aiStatus("隔离预览已禁用外部模型。");
+      return Promise.resolve(false);
+    }
+    if (S.connecting) return S.connecting;
+    aiStatus("正在连接本机服务…");
+    S.connecting = aiCall("status", {}).then(function (d) {
+      if (d.model !== AI_MODEL || d.dim !== 1024 || d.chat !== "gpt-4.1-mini") {
+        throw new Error("本机模型配置与网站不一致，请更新本机服务。");
+      }
+      S.aiReady = true;
+      localStorage.setItem("digest_local_ai", "on");
+      var spent = Number(d.today_usd) || 0;
+      aiStatus("已连接 · 今日交互费用估算 $" + spent.toFixed(4) +
+        " / $" + Number(d.daily_limit).toFixed(2) + (spent >= d.daily_limit * 0.8 ? " · 接近本机上限" : ""));
+      if (manual) toast("已连接本机 OpenAI 服务");
+      if (S.route === "latest" || S.route === "archive") translateTitles($(S.route + "-list"));
+      return true;
+    }).catch(function (e) {
+      S.aiReady = false;
+      aiStatus(e.message === AI_OFFLINE ? "未连接。请确认本机服务已启动，并允许本站访问本机网络。" : e.message);
+      if (manual) toast($("ai-status").textContent);
+      return false;
+    }).then(function (ok) { S.connecting = null; return ok; });
+    return S.connecting;
+  }
+
+  function trChat(prompt) {
+    return aiCall("translate", { text: prompt }).then(function (d) {
+      if (!d.text || !d.text.trim()) throw new Error("返回内容为空");
+      return d.text.trim();
     });
   }
 
   /* ----- title auto-translation (batched, cached in this browser) ----- */
 
-  var TITLE_ZH_KEY = "title_zh_v3";
+  var TITLE_ZH_KEY = "title_zh_openai_v1";
   try { S.titleZh = JSON.parse(localStorage.getItem(TITLE_ZH_KEY) || "{}"); }
   catch (e) { S.titleZh = {}; }
   var titleInflight = {};
@@ -1083,8 +1099,7 @@
       var zh = S.titleZh[entry.dataset.doi];
       if (zh) fillTitleZh(entry, zh);
     });
-    var cfg = trConfig();
-    if (!cfg.key) return;
+    if (!S.aiReady || localStorage.getItem("digest_auto_titles") === "off") return;
     // Large feeds can now contain thousands of titles. Translate near the reader.
     if (entries.length > 50 && typeof IntersectionObserver !== "undefined") {
       var observer = new IntersectionObserver(function (changes) {
@@ -1094,7 +1109,7 @@
           observer.unobserve(change.target);
           visible.push(change.target);
         });
-        if (visible.length && !(sec && sec.hidden)) translateBatch(container, cfg, visible);
+        if (visible.length && !(sec && sec.hidden)) translateBatch(visible);
       }, { rootMargin: "800px 0px" });
       titleObservers.set(container, observer);
       entries.forEach(function (entry) {
@@ -1102,15 +1117,15 @@
       });
       return;
     }
-    translateBatch(container, cfg, entries);
+    translateBatch(entries);
   }
 
-  function translateBatch(container, cfg, entries) {
+  function translateBatch(entries) {
     var pending = [];
     entries.forEach(function (entry) {
       var doi = entry.dataset.doi;
       var w = S.workIndex[doi];
-      if (!w || S.titleZh[doi] || titleInflight[doi]) return;
+      if (!w || !w.t || S.titleZh[doi] || titleInflight[doi]) return;
       titleInflight[doi] = true;
       pending.push({ doi: doi, t: w.t });
     });
@@ -1119,6 +1134,10 @@
       batch.forEach(function (b) { delete titleInflight[b.doi]; });
     }
     function nextBatch() {
+      if (!S.aiReady || localStorage.getItem("digest_auto_titles") === "off") {
+        finishBatch(pending.slice(i));
+        return;
+      }
       if (i >= pending.length) return;
       var batch = pending.slice(i, i + 10); i += 10;
       var prompt = "把下列英文学术论文标题逐条翻译成简体中文，保持学术语气，专业术语准确。" +
@@ -1128,7 +1147,7 @@
         "输出格式：每行一条译文，以原序号加英文句点开头（如 1. 译文），序号与输入一一对应，" +
         "不要输出任何解释或其他内容。\n\n" +
         batch.map(function (b, k) { return (k + 1) + ". " + b.t; }).join("\n");
-      trChat(cfg, prompt).then(function (text) {
+      trChat(prompt).then(function (text) {
         var lines = text.split("\n");
         batch.forEach(function (b, k) {
           var zh = null;
@@ -1184,9 +1203,8 @@
       if (!box.hidden && !isRead(entry.dataset.doi)) setRead(entry.dataset.doi, true);
       return;
     }
-    var cfg = trConfig();
-    if (!cfg.key) {
-      btn.textContent = "请先在「期刊管理」页配置翻译 Key";
+    if (!S.aiReady) {
+      btn.textContent = AI_OFFLINE;
       setTimeout(function () { btn.textContent = "翻译摘要"; }, 2500);
       return;
     }
@@ -1198,7 +1216,7 @@
       "3. 中文保持学术语气、术语准确；每句中文里最多挑选 2 个专业术语，在译文中以「中文（English）」的形式括注英文原词——括注必须紧跟在对应中文术语之后，不要放到句末；示例：「街头官僚（street-level bureaucrats）拥有自由裁量权」是正确的，「街头官僚拥有自由裁量权（street-level bureaucrats）」是错误的；若译文直接保留了英文原词（如 EFL），则无需再括注；每句绝不超过 2 个括注，宁可不注也不要超过，不要额外列术语表；\n" +
       "4. 不要翻译标题，不要在译文中重复「Abstract/摘要」字样，不要输出任何解释或其他内容。\n\n" +
       (w.abs || "");
-    return trChat(cfg, prompt).then(function (text) {
+    return trChat(prompt).then(function (text) {
       var pairs = parseInterleaved(text);
       if (pairs.length) {
         w._zh = pairs.map(function (pr) {
@@ -1289,23 +1307,7 @@
     });
   }
 
-  /* ---------- semantic search (opt-in; bge-m3 title vectors stored in repo) ---------- */
-
-  function embQuery(text, key) {
-    return fetch("https://api.siliconflow.cn/v1/embeddings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
-      body: JSON.stringify({ model: "BAAI/bge-m3", input: [text] })
-    }).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
-    }).then(function (d) {
-      var v = d.data && d.data[0] && d.data[0].embedding;
-      if (!v) throw new Error("向量接口返回为空");
-      var norm = Math.sqrt(v.reduce(function (s, x) { return s + x * x; }, 0)) || 1;
-      return v.map(function (x) { return x / norm; });
-    });
-  }
+  /* ---------- semantic search ---------- */
 
   function b64ToI8(b64) {
     var s = atob(b64), a = new Int8Array(s.length);
@@ -1332,9 +1334,12 @@
   function runSemantic() {
     var q = S.query;
     if (!q) { toast("先在搜索框输入查询词"); return; }
-    var cfg = trConfig();
-    if (!cfg.key || cfg.base.indexOf("siliconflow.cn") < 0) {
-      toast("语义搜索需要在「期刊管理」页配置硅基流动 Key");
+    if (!S.aiReady) {
+      toast(AI_OFFLINE);
+      return;
+    }
+    if (S.manifest.embedding_model !== AI_MODEL || S.manifest.embedding_dim !== 1024) {
+      toast("语义索引正在更新，请刷新重试");
       return;
     }
     var btn = $("sem-btn");
@@ -1342,10 +1347,25 @@
     var pairs = semScopePairs();
     if (!pairs.length) { toast("当前筛选范围内没有数据"); btn.disabled = false; return; }
     toast("正在理解查询语义…", true);
-    return embQuery(q, cfg.key).then(function (qv) {
-      var dim = qv.length, scanned = 0, top = [], unavailable = 0;
-      var THRESH = 0.45, KEEP = 50;
+    var scope = pairs.map(function (p) {
+      return [p[0], p[1], (S.jBySlug[p[0]].vectors || {})[p[1]] || ""];
+    });
+    return aiCall("embeddings", { text: q, scope: scope }).then(function (res) {
+      if (res.model !== AI_MODEL || res.dim !== 1024 || !Array.isArray(res.hits) ||
+          !Array.isArray(res.missing)) throw new Error("检索模型与索引不一致");
+      var qv = res.embedding, dim = res.dim, scanned = res.scanned, top = [], unavailable = 0;
+      var THRESH = 0.30, KEEP = 50;
+      res.hits.forEach(function (hit) {
+        var p = pairs[hit[0]];
+        if (p && hit[2] >= THRESH && (!S.unreadOnly || !isRead(hit[1]))) {
+          top.push({ doi: hit[1], slug: p[0], year: p[1], score: hit[2] });
+        }
+      });
+      // Scan only shards that were added or changed since the local snapshot.
+      pairs = res.missing.map(function (i) { return pairs[i]; });
+      if (pairs.length && (!qv || qv.length !== dim)) throw new Error("查询向量无效");
       function consider(slug, year, shard) {
+        if (shard.model !== AI_MODEL || shard.dim !== dim) throw new Error("索引模型不一致");
         var items = shard.items || {};
         for (var doi in items) {
           var v = b64ToI8(items[doi]);
@@ -1409,9 +1429,7 @@
       }).then(finish);
     }).catch(function (e) {
       btn.disabled = false;
-      toast(e.message === "HTTP 401"
-        ? "语义搜索认证失败，请在「期刊管理」中更新硅基流动 Key"
-        : "语义搜索失败：" + e.message);
+      toast("语义搜索失败：" + e.message);
     });
   }
 
@@ -1574,6 +1592,8 @@
       loadPersonalData();
       window.addEventListener("hashchange", route);
       route();
+      if (localStorage.getItem("digest_local_ai") === "on" || localStorage.getItem("gh_token") ||
+          localStorage.getItem("tr_provider")) connectAI(false);
     }).catch(function () {
       $("updated-line").textContent = "题录加载失败，请检查网络后刷新页面。";
     });

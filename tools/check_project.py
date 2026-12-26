@@ -9,6 +9,7 @@ Exit codes: 0 = passed (warnings may exist), 1 = errors, 2 = invocation/report e
 
 import argparse
 import base64
+import hashlib
 import binascii
 import json
 import re
@@ -25,6 +26,7 @@ YEAR = re.compile(r"\d{4}\Z")
 DOI = re.compile(r"10\.\d{4,9}/\S+\Z", re.IGNORECASE)
 ISSN = re.compile(r"\d{4}-\d{3}[\dX]\Z", re.IGNORECASE)
 EXPECTED_DIM = 1024  # int8 bytes, matching fetch.py and the browser decoder
+EXPECTED_MODEL = "text-embedding-3-large"
 
 
 def iso_date(value):
@@ -132,9 +134,14 @@ class Audit:
         catalog, cat_errors = self.catalogue(journals)
         indexed, index_errors = self.catalogue(manifest, manifest=True)
         self.cutoffs = {slug: j.get("backfill_until") for slug, j in indexed.items()}
+        self.stamps = {(s, y): stamp for s, j in indexed.items()
+                       for y, stamp in (j.get("vectors") or {}).items()}
         all_issns = [v for j in catalog.values() for v in j.get("issns", []) if isinstance(v, str) and v] if not cat_errors else []
         cat_errors += len(all_issns) - len(set(all_issns))
         self.reported_pending = manifest.get("pending_vectors") if isinstance(manifest, dict) else None
+        if isinstance(manifest, dict):
+            index_errors += int(manifest.get("embedding_model") != EXPECTED_MODEL or
+                                manifest.get("embedding_dim") != EXPECTED_DIM)
         config_errors = int(not isinstance(config, dict))
         if isinstance(config, dict):
             config_errors += int(not isinstance(config.get("title"), str))
@@ -243,11 +250,15 @@ class Audit:
             key = (path.parent.name, path.stem)
             doc = self.load(path)
             counts["embedding_shards"] += 1
+            if key in eligible_dois and self.stamps.get(key) != hashlib.sha256(path.read_bytes()).hexdigest()[:20]:
+                counts["invalid_stamps"] += 1
             if not isinstance(doc, dict) or not isinstance(doc.get("items"), dict):
                 counts["invalid_embedding_shapes"] += 1
                 continue
             if type(doc.get("dim")) is not int or doc["dim"] != EXPECTED_DIM:
                 counts["invalid_dimensions"] += 1
+            if doc.get("model") != EXPECTED_MODEL:
+                counts["invalid_models"] += 1
             valid = set()
             for doi, encoded in doc["items"].items():
                 counts["vectors"] += 1
@@ -273,7 +284,7 @@ class Audit:
             counts["incorrect_pending_count"] = int(
                 type(self.reported_pending) is not int or self.reported_pending != counts["pending_vectors"]
             )
-        error_keys = ("invalid_embedding_shapes", "invalid_dimensions", "invalid_embedding_doi_shapes",
+        error_keys = ("invalid_embedding_shapes", "invalid_dimensions", "invalid_models", "invalid_stamps", "invalid_embedding_doi_shapes",
                       "invalid_vector_lengths", "invalid_base64_vectors", "incorrect_pending_count")
         coverage = round(100 * counts["covered_articles"] / counts["eligible_articles"], 4) if counts["eligible_articles"] else 100.0
         self.add("embedding_integrity_and_coverage", errors=sum(counts[k] for k in error_keys),

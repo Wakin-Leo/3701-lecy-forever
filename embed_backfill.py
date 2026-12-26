@@ -1,6 +1,6 @@
 """One-shot backfill: embed all existing titles into data/emb/ shards.
 Resumable: already-embedded DOIs are skipped, so just re-run until it
-prints TOTAL_PENDING=0. Requires SILICONFLOW_API_KEY in the environment.
+prints TOTAL_PENDING=0. Requires OPENAI_API_KEY in the environment.
 """
 import json
 import os
@@ -20,7 +20,7 @@ def pending_count(journals):
         for fn in os.listdir(jdir):
             if not (fn.endswith(".json") and fn[:4].isdigit()):
                 continue
-            have = set(fetch.load_json(fetch.emb_path(j["slug"], fn[:4]), {"items": {}})["items"])
+            have = set(fetch.embedding_shard(j["slug"], fn[:4])["items"])
             for w in fetch.load_json(os.path.join(jdir, fn), []):
                 if w.get("doi") and w.get("t") and w["doi"] not in have:
                     n += 1
@@ -31,7 +31,7 @@ def main():
     journals = fetch.load_json(os.path.join(fetch.ROOT, "journals.json"), {"journals": []})["journals"]
     key = fetch.EMB_KEY
     if not key:
-        print("SILICONFLOW_API_KEY not set")
+        print("OPENAI_API_KEY not set")
         sys.exit(1)
     deadline = time.time() + float(os.environ.get("EMB_BUDGET_SEC", "240"))
     for j in journals:

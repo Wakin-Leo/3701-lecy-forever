@@ -28,7 +28,7 @@ jobs:
           python-version: "3.12"
       - name: fetch metadata
         env:
-          SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           HISTORY_BATCHES: ${{ github.event_name == 'push' && '0' || '10' }}
         run: python fetch.py all
       - name: commit data

@@ -14,11 +14,13 @@ Data layout (repo root):
   data/state.json          internal state (backfill progress)
 """
 import concurrent.futures
+import hashlib
 import http.client
 import json
 import math
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -297,12 +299,37 @@ def source_stats(issn):
 
 # ---------- title embeddings for semantic search (optional) ----------
 
-EMB_URL = "https://api.siliconflow.cn/v1/embeddings"
-EMB_MODEL = "BAAI/bge-m3"
+EMB_URL = "https://api.openai.com/v1/embeddings"
+EMB_MODEL = "text-embedding-3-large"
 EMB_DIM = 1024
 EMB_BATCH = 32
-EMB_WORKERS = 16
-EMB_KEY = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+EMB_WORKERS = 4
+EMB_BULK_BATCH = 64
+_pace_lock = threading.Lock()
+_next_request = 0.0
+_request_gap = 0.7
+
+
+def pace_embeddings(cooldown=0):
+    """One rate limit across all workers and journals, including retries."""
+    global _next_request, _request_gap
+    while True:
+        with _pace_lock:
+            now = time.monotonic()
+            if cooldown:
+                if _next_request < now + cooldown / 2:
+                    _request_gap = min(6.0, _request_gap * 1.6)
+                    print(f"[embed] rate limited; pausing {cooldown}s, gap {_request_gap:.2f}s", flush=True)
+                _next_request = max(_next_request, now + cooldown)
+                return
+            wait = _next_request - now
+            if wait <= 0:
+                _next_request = now + _request_gap
+                return
+        time.sleep(wait)
+
+
+EMB_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 
 
 class EmbeddingUnavailable(Exception):
@@ -313,18 +340,28 @@ def emb_path(slug, year):
     return os.path.join(DATA, "emb", slug, f"{year}.json")
 
 
+def embedding_shard(slug, year):
+    shard = load_json(emb_path(slug, year), {"model": EMB_MODEL, "dim": EMB_DIM, "items": {}})
+    if shard.get("model") != EMB_MODEL or shard.get("dim") != EMB_DIM:
+        raise ValueError("Embedding model mismatch; refusing to mix indexes")
+    return shard
+
+
 def embed_batch(texts, key):
     """Split invalid inputs only. Retrying a rejected key per title cannot help."""
     if not texts:
         return []
-    payload = {"model": EMB_MODEL, "input": texts}
+    payload = {"model": EMB_MODEL, "input": texts, "dimensions": EMB_DIM}
     req = urllib.request.Request(
         EMB_URL, data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json",
                  "Authorization": "Bearer " + key})
+    pace_embeddings()
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.load(resp)
+        if data.get("model") != EMB_MODEL:
+            raise EmbeddingUnavailable("unexpected embedding model")
         rows = sorted(data["data"], key=lambda x: x["index"])
         if [d["index"] for d in rows] != list(range(len(texts))):
             raise EmbeddingUnavailable("incomplete embedding response")
@@ -335,6 +372,12 @@ def embed_batch(texts, key):
             raise EmbeddingUnavailable("invalid embedding dimensions or values")
         return vectors
     except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            try:
+                if json.load(exc).get("error", {}).get("code") == "insufficient_quota":
+                    raise EmbeddingUnavailable("OpenAI quota exhausted") from None
+            except (OSError, ValueError, AttributeError):
+                pass
         if exc.code not in (400, 413, 422):
             raise EmbeddingUnavailable(f"HTTP {exc.code}") from None
         if len(texts) == 1:
@@ -365,7 +408,10 @@ def embed_with_retry(texts, key):
                     "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
                     "TimeoutError", "URLError", "RemoteDisconnected"):
                 raise
-            time.sleep(4 * 2 ** attempt)
+            if str(exc) == "HTTP 429":
+                pace_embeddings(65 * (attempt + 1))
+            else:
+                time.sleep(4 * 2 ** attempt)
 
 
 def embed_journal(slug, key):
@@ -378,14 +424,15 @@ def embed_journal(slug, key):
         if not (fn.endswith(".json") and fn[:4].isdigit()):
             continue
         year = fn[:4]
-        shard = load_json(emb_path(slug, year), {"dim": EMB_DIM, "items": {}})
+        shard = embedding_shard(slug, year)
         for w in load_json(os.path.join(jdir, fn), []):
             if w.get("doi") and w.get("t") and w["doi"] not in shard["items"]:
                 shards[year] = shard
                 todo.append((year, w["doi"], w["t"]))
     if not todo:
         return 0
-    chunks = iter(todo[i:i + EMB_BATCH] for i in range(0, len(todo), EMB_BATCH))
+    size = EMB_BULK_BATCH if len(todo) > 4 * EMB_BATCH else EMB_BATCH
+    chunks = iter(todo[i:i + size] for i in range(0, len(todo), size))
 
     def persist(chunk, vecs):
         # Only the main thread updates files, even when batches share a year.
@@ -403,7 +450,6 @@ def embed_journal(slug, key):
     n = persist(first, embed_with_retry([t for _, _, t in first], key))
     if len(todo) <= 4 * EMB_BATCH:
         for chunk in chunks:
-            time.sleep(0.2)
             n += persist(chunk, embed_with_retry([t for _, _, t in chunk], key))
         return n
     pending = {}
@@ -415,7 +461,6 @@ def embed_journal(slug, key):
                 if chunk is None:
                     break
                 pending[pool.submit(embed_with_retry, [t for _, _, t in chunk], key)] = chunk
-                time.sleep(0.075)
             if not pending:
                 break
             done, _ = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
@@ -426,7 +471,7 @@ def embed_journal(slug, key):
                     n += persist(chunk, future.result())
                 except EmbeddingUnavailable as exc:
                     error = error or exc
-            if n // 2000 != before // 2000:
+            if n // 1000 != before // 1000:
                 print(f"[progress] {slug} {n}/{len(todo)}", flush=True)
     if error:
         raise error
@@ -435,7 +480,7 @@ def embed_journal(slug, key):
 
 def embed_all_pending(journals):
     if not EMB_KEY:
-        print("[embed] SILICONFLOW_API_KEY not set; skipping embeddings")
+        print("[embed] OPENAI_API_KEY not set; skipping embeddings")
         return
     for j in journals:
         n = embed_journal(j["slug"], EMB_KEY)
@@ -443,8 +488,17 @@ def embed_all_pending(journals):
             print(f"[embed] {j['slug']}: {n} titles embedded", flush=True)
 
 
+def index_stamp(slug, year):
+    path = emb_path(slug, year)
+    if not os.path.isfile(path):
+        return ""
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()[:20]
+
+
 def rebuild_manifest(journals):
-    manifest = {"updated": date.today().isoformat(), "journals": [], "pending_vectors": 0}
+    manifest = {"updated": date.today().isoformat(), "journals": [], "pending_vectors": 0,
+                "embedding_model": EMB_MODEL, "embedding_dim": EMB_DIM}
     until = load_json(os.path.join(DATA, "state.json"), {}).get("backfill_until", {})
     for j in journals:
         jdir = os.path.join(DATA, j["slug"])
@@ -454,7 +508,7 @@ def rebuild_manifest(journals):
                 if fn.endswith(".json") and fn[:4].isdigit():
                     shard = load_json(os.path.join(jdir, fn), [])
                     years[fn[:4]] = len(shard)
-                    indexed = load_json(emb_path(j["slug"], fn[:4]), {"items": {}})["items"]
+                    indexed = embedding_shard(j["slug"], fn[:4])["items"]
                     manifest["pending_vectors"] += sum(
                         1 for w in shard if w.get("doi") and w.get("t") and w["doi"] not in indexed
                     )
@@ -467,6 +521,7 @@ def rebuild_manifest(journals):
                 entry["stats"] = st
                 break
         entry["years"] = dict(sorted(years.items(), reverse=True))
+        entry["vectors"] = {year: index_stamp(j["slug"], year) for year in entry["years"]}
         manifest["journals"].append(entry)
     save_json(os.path.join(DATA, "index.json"), manifest)
     return manifest["pending_vectors"]
@@ -501,7 +556,7 @@ def main():
     try:
         embed_all_pending(journals)
     except EmbeddingUnavailable as exc:
-        print(f"::warning title=Semantic indexing paused::{exc}. Check the embedding service and SILICONFLOW_API_KEY.")
+        print(f"::warning title=Semantic indexing paused::{exc}. Check the OpenAI project and OPENAI_API_KEY.")
     pending = rebuild_manifest(journals)
     print(f"manifest rebuilt; pending vectors={pending}")
     if pending:

@@ -6,7 +6,7 @@
 
 - 原生 HTML/CSS/JavaScript，无前端构建步骤。入口为 `index.html`、`styles.css`、`app.js`。
 - `journals.json` 是采集清单；`fetch.py` 维护 `data/<slug>/<year>.json`、`data/state.json`、`data/index.json`。
-- `data/emb/<slug>/<year>.json` 保存 DOI 对应标题向量，现为 `BAAI/bge-m3`、1024 维、单位归一化后的 int8/Base64。改变模型或编码须考虑存量兼容。
+- `data/emb/<slug>/<year>.json` 保存 DOI 对应标题向量，现为 `text-embedding-3-large`、1024 维、单位归一化后的 int8/Base64。改变模型或编码须考虑存量兼容。
 - `user/`、`notes/` 和个人上传资源按私人数据处理，不能因源码修复而重写、删除或公开复制。
 - 当前托管、分支、数据量、认证和运行状态现场确认。旧交接材料是背景，不是当前证据或操作授权。详细方法见 `MAINTENANCE.md`。
 

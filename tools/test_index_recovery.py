@@ -20,7 +20,7 @@ def rejected():
 def batch(size):
     data = [{"index": i, "embedding": [1.0] + [0.0] * (fetch.EMB_DIM - 1)}
             for i in reversed(range(size))]
-    return io.BytesIO(json.dumps({"data": data}).encode())
+    return io.BytesIO(json.dumps({"model": fetch.EMB_MODEL, "data": data}).encode())
 
 
 class IndexRecovery(unittest.TestCase):
@@ -32,6 +32,7 @@ class IndexRecovery(unittest.TestCase):
         stack.enter_context(patch.multiple(fetch, DATA=str(self.data), ROOT=str(root), EMB_KEY="test-only"))
         stack.enter_context(patch.object(sys, "argv", ["fetch.py", "recent"]))
         stack.enter_context(patch.object(fetch.time, "sleep"))
+        stack.enter_context(patch.object(fetch, "pace_embeddings"))
         self.service = stack.enter_context(patch.object(fetch.urllib.request, "urlopen"))
         self.log = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.journals = [{"slug": slug, "name": slug, "issns": []} for slug in ("a", "b")]
@@ -109,6 +110,21 @@ class IndexRecovery(unittest.TestCase):
         with self.assertRaises(fetch.EmbeddingUnavailable):
             fetch.embed_batch(["Title"], "test-only")
 
+    def test_same_length_different_model_is_not_reused(self):
+        fetch.save_json(fetch.emb_path("a", "2026"), {"dim": 1024, "items": {}})
+        with self.assertRaisesRegex(ValueError, "model mismatch"):
+            fetch.embed_journal("a", "test-only")
+        self.assertFalse(self.service.called)
+
+    def test_insufficient_quota_is_not_retried_as_a_rate_limit(self):
+        self.service.side_effect = urllib.error.HTTPError(fetch.EMB_URL, 429, "", {},
+            io.BytesIO(b'{"error":{"code":"insufficient_quota"}}'))
+        with self.assertRaisesRegex(fetch.EmbeddingUnavailable, "quota exhausted"):
+            fetch.embed_with_retry(["Title"], "test-only")
+        self.assertEqual(self.service.call_count, 1)
+        payload = json.loads(self.service.call_args.args[0].data)
+        self.assertEqual((payload["model"], payload["dimensions"]), ("text-embedding-3-large", 1024))
+
     def test_large_queue_preserves_shards_and_doi_on_partial_failure(self):
         rows = [{"doi": f"10.test/old{i}", "d": f"{2000 + i // 73}-01-01",
                  "t": f"old{i}"} for i in range(280)]
@@ -121,7 +137,7 @@ class IndexRecovery(unittest.TestCase):
             with self.assertRaises(fetch.EmbeddingUnavailable):
                 fetch.embed_journal("a", "test-only")
         with patch.object(fetch, "embed_batch", side_effect=lambda ts, key: vectors(["ok"] * len(ts), key)):
-            self.assertEqual(fetch.embed_journal("a", "test-only"), 32)
+            self.assertEqual(fetch.embed_journal("a", "test-only"), 64)
             self.assertEqual(fetch.embed_journal("a", "test-only"), 0)
         for year in range(2000, 2004):
             indexed = json.loads(Path(fetch.emb_path("a", str(year))).read_bytes())["items"]
@@ -137,6 +153,7 @@ class IndexRecovery(unittest.TestCase):
         self.service.side_effect = [urllib.error.HTTPError(fetch.EMB_URL, 429, "", {}, None), batch(1)]
         self.assertEqual(len(fetch.embed_with_retry(["test"], "test-only")), 1)
         self.assertEqual(self.service.call_count, 3)
+        fetch.pace_embeddings.assert_any_call(65)
 
 
 if __name__ == "__main__":

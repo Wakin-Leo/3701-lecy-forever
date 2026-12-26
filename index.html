@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='none' stroke='%231f3a5f' stroke-width='4'/%3E%3Ctext x='32' y='43' font-family='Georgia' font-size='30' fill='%231f3a5f' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css?v=20261226-2">
+<link rel="stylesheet" href="styles.css?v=20261226-3">
 </head>
 <body>
 
@@ -103,32 +103,14 @@
       </div>
 
       <div class="admin-block">
-        <h3>翻译 API</h3>
-        <p class="muted">用于"翻译摘要"按钮。Key 只保存在您自己的浏览器里。默认使用智谱 GLM-4-Flash（免费额度，注册即送），也可换成任何 OpenAI 兼容接口。</p>
-        <details>
-          <summary>如何获取免费的智谱 Key（约 2 分钟）</summary>
-          <ol>
-            <li>打开 <a href="https://open.bigmodel.cn/" target="_blank" rel="noopener">open.bigmodel.cn</a>，用手机号注册登录。</li>
-            <li>右上角头像 → <b>API keys</b>（或直接访问 <a href="https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys" target="_blank" rel="noopener">API keys 页面</a>）。</li>
-            <li>点"添加新的 API Key"，复制生成的 Key，粘贴到下面。</li>
-          </ol>
-        </details>
+        <h3>OpenAI 翻译与语义检索</h3>
+        <p class="muted">GPT-4.1 mini 翻译标题和摘要，text-embedding-3-large 检索英文标题。仅安装本机服务的电脑可以使用，其他设备仍可浏览和按关键词检索。</p>
         <div class="row">
-          <select id="tr-preset">
-            <option value="glm">智谱 GLM-4-Flash（免费，推荐）</option>
-            <option value="siliconflow">硅基流动 DeepSeek-V4-Flash</option>
-            <option value="custom">自定义 OpenAI 兼容接口</option>
-          </select>
+          <button id="ai-connect">连接本机服务</button>
+          <label><input id="ai-auto" type="checkbox"> 自动翻译可见标题</label>
         </div>
-        <div class="row" id="tr-custom-row" hidden>
-          <input type="text" id="tr-base" placeholder="接口地址，如 https://api.example.com/v1/chat/completions">
-          <input type="text" id="tr-model" placeholder="模型名，如 glm-4-flash" style="max-width:220px">
-        </div>
-        <div class="row">
-          <input type="password" id="tr-key" placeholder="翻译 API Key">
-          <button id="save-tr">保存翻译设置</button>
-        </div>
-        <span id="tr-status" class="muted"></span>
+        <p id="ai-status" role="status">尚未连接。首次使用时，请允许本站访问本机网络。</p>
+        <p class="muted">这里的费用仅估算本机翻译和查询，不含每日采集。<a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noopener noreferrer">查看 OpenAI 账户余额</a></p>
       </div>
 
       <div class="admin-block">
@@ -157,6 +139,6 @@
 <div id="fav-picker" hidden></div>
 <div id="toast" hidden></div>
 
-<script src="app.js?v=20261226-2"></script>
+<script src="app.js?v=20261226-3"></script>
 </body>
 </html>

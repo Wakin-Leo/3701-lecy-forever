@@ -49,7 +49,7 @@ function harness(handler = () => { throw new Error('Unexpected request'); }) {
   vm.runInContext(instrumented, context, {filename: sourcePath});
   const api = context.testApi;
   function configureKey() {
-    storage.set('tr_provider', 'siliconflow');
+    api.S.aiReady = true;
     storage.set('tr_key', 'synthetic-test-key');
   }
   function translationEntry(doi = '10.test/abstract') {
@@ -117,6 +117,12 @@ test('owner sync loads all three files and decodes Chinese categories', async ()
   assert.equal(h.calls.length, 4);
 });
 
+function mockEmbedding(data) {
+  const n = [...data].filter(([p]) => !p.startsWith('data/emb/')).length;
+  return response({model:'text-embedding-3-large',dim:1024,hits:[],scanned:0,
+    missing: Array.from({length:n}, (_,i)=>i),embedding:[1,...Array(1023).fill(0)]});
+}
+
 function corpus(h, count, readCount = 0) {
   const year = new Date().getFullYear();
   const years = {}, data = new Map(), read = [];
@@ -125,12 +131,12 @@ function corpus(h, count, readCount = 0) {
     years[y] = 1;
     data.set('data/test/' + y + '.json', [{doi, t: 'Synthetic article ' + i,
       a: [], d: y + '-01-01', abs: 'Synthetic abstract about accountability.', k: []}]);
-    data.set('data/emb/test/' + y + '.json', {items: {
-      [doi]: Buffer.from(i < readCount ? [127, 0] : [100, 70]).toString('base64')
+    data.set('data/emb/test/' + y + '.json', {model:"text-embedding-3-large", dim:1024, items: {
+      [doi]: Buffer.from([...(i < readCount ? [127, 0] : [100, 70]), ...Array(1022).fill(0)]).toString('base64')
     }});
     if (i < readCount) read.push(doi);
   }
-  h.api.S.manifest = {journals: [{slug: 'test', name: 'Synthetic Journal', years}]};
+  h.api.S.manifest = {embedding_model:'text-embedding-3-large', embedding_dim:1024, journals: [{slug: 'test', name: 'Synthetic Journal', years}]};
   h.api.S.jBySlug.test = h.api.S.manifest.journals[0];
   h.api.S.query = 'accountability';
   h.api.S.read.items = read;
@@ -189,7 +195,7 @@ test('keyword search keeps title-only, year and unread filters', async () => {
 
 test('semantic search filters read items before top-50 and bounds hydration too', async () => {
   let data;
-  const h = harness(url => url.endsWith('/embeddings') ? response({data: [{embedding: [1, 0]}]}) : response(data.get(url)));
+  const h = harness(url => url.endsWith('/embeddings') ? mockEmbedding(data) : response(data.get(url)));
   data = corpus(h, 72, 54);
   h.configureKey();
   h.api.S.unreadOnly = true;
@@ -207,7 +213,7 @@ test('semantic search filters read items before top-50 and bounds hydration too'
 
 test('semantic search reports zero for all-read scope without loading article shards', async () => {
   let data;
-  const h = harness(url => url.endsWith('/embeddings') ? response({data: [{embedding: [1, 0]}]}) : response(data.get(url)));
+  const h = harness(url => url.endsWith('/embeddings') ? mockEmbedding(data) : response(data.get(url)));
   data = corpus(h, 8, 8);
   h.configureKey();
   h.api.S.unreadOnly = true;
@@ -219,7 +225,7 @@ test('semantic search reports zero for all-read scope without loading article sh
 
 test('semantic search retains top-50 when read filtering is off and skips absent vectors', async () => {
   let data;
-  const h = harness(url => url.endsWith('/embeddings') ? response({data: [{embedding: [1, 0]}]}) :
+  const h = harness(url => url.endsWith('/embeddings') ? mockEmbedding(data) :
     data.has(url) ? response(data.get(url)) : response({}, 404));
   data = corpus(h, 60, 54);
   data.delete('data/emb/test/' + (new Date().getFullYear() - 2) + '.json');
@@ -239,13 +245,13 @@ test('semantic service failure restores the button and reports failure', async (
   assert.match(h.node('toast').textContent, /语义搜索失败：HTTP 503/);
 });
 
-test('missing translation key leaves the article unread without a request', async () => {
+test('unavailable local service leaves the article unread without a request', async () => {
   const h = harness();
   const entry = h.translationEntry();
   await h.api.translateEntry(entry.btn);
   assert.equal(h.api.S.read.items.length, 0);
   assert.equal(h.calls.length, 0);
-  assert.match(entry.btn.textContent, /配置翻译 Key/);
+  assert.match(entry.btn.textContent, /本机 OpenAI 服务/);
 });
 
 test('translation service failure preserves unread state', async () => {
@@ -262,9 +268,8 @@ test('translation service failure preserves unread state', async () => {
 test('translation marks read only after success; cached hide/show makes no request', async () => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  const h = harness(async () => { await gate; return response({choices: [{message: {
-    content: 'EN: A synthetic English sentence.\nZH: 一句合成测试译文。'
-  }}]}); });
+  const h = harness(async () => { await gate; return response({text: 'EN: A synthetic English sentence.\nZH: 一句合成测试译文。'
+  }); });
   h.configureKey();
   const entry = h.translationEntry();
   h.api.translateEntry(entry.btn);
@@ -282,4 +287,35 @@ test('translation marks read only after success; cached hide/show makes no reque
   assert.equal(entry.box.hidden, false);
   assert.equal(h.api.S.read.items[0], entry.doi);
   assert.equal(h.calls.length, 1);
+});
+
+test('local search respects unread filtering and never sends saved credentials or read lists', async () => {
+  const h = harness((url, options) => {
+    if (url.endsWith('/embeddings')) {
+      assert.equal(url, 'http://127.0.0.1:18736/embeddings');
+      assert.equal(options.credentials, 'omit');
+      assert.deepEqual(Object.keys(JSON.parse(options.body)).sort(), ['scope','text']);
+      assert.ok(!JSON.stringify(options).includes('synthetic-test-key'));
+      return response({model:'text-embedding-3-large',dim:1024,scanned:3,missing:[],
+        hits:[[0,'10.test/article-0',0.89],[1,'10.test/article-1',0.77]]});
+    }
+    return response(data.get(url));
+  });
+  const data = corpus(h, 3, 1);
+  h.configureKey();
+  h.api.S.unreadOnly = true;
+  await h.api.runSemantic();
+  assert.equal(h.calls.length, 2);
+  assert.match(h.node('latest-list').innerHTML, /已扫描 3 条标题 · 按相关度取前 1 条/);
+});
+
+test('an exhausted quota halts retries without marking an article read', async () => {
+  const h = harness(() => response({}, 402));
+  h.configureKey();
+  const entry = h.translationEntry();
+  await h.api.translateEntry(entry.btn);
+  await h.api.translateEntry(entry.btn);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.api.S.read.items.length, 0);
+  assert.match(h.node('ai-status').textContent, /额度不足/);
 });
