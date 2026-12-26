@@ -33,6 +33,25 @@
     { "slug": "policy-studies", "name": "Policy Studies",                                 "issns": ["0144-2872", "1470-1006"], "publisher": "Taylor & Francis" },
     { "slug": "jpp",        "name": "Journal of Public Policy",                           "issns": ["0143-814X", "1469-7815"], "publisher": "Cambridge University Press" },
     { "slug": "rpr",        "name": "Review of Policy Research",                          "issns": ["1541-132X", "1541-1338"], "publisher": "Wiley" },
-    { "slug": "japp",       "name": "Journal of Asian Public Policy",                     "issns": ["1751-6234", "1751-6242"], "publisher": "Taylor & Francis" }
+    { "slug": "japp",       "name": "Journal of Asian Public Policy",                     "issns": ["1751-6234", "1751-6242"], "publisher": "Taylor & Francis" },
+    { "slug": "roppa", "name": "Review of Public Personnel Administration", "issns": ["0734-371X", "1552-759X"], "publisher": "SAGE" },
+    { "slug": "johp", "name": "Journal of Occupational Health Psychology", "issns": ["1076-8998", "1939-1307"], "publisher": "American Psychological Association" },
+    { "slug": "aropob", "name": "Annual Review of Organizational Psychology and Organizational Behavior", "issns": ["2327-0608", "2327-0616"], "publisher": "Annual Reviews" },
+    { "slug": "giq", "name": "Government Information Quarterly", "issns": ["0740-624X", "1872-9517"], "publisher": "Elsevier" },
+    { "slug": "chb", "name": "Computers in Human Behavior", "issns": ["0747-5632", "1873-7692"], "publisher": "Elsevier" },
+    { "slug": "mgmt-sci", "name": "Management Science", "issns": ["0025-1909", "1526-5501"], "publisher": "INFORMS" },
+    { "slug": "arpa", "name": "The American Review of Public Administration", "issns": ["0275-0740", "1552-3357"], "publisher": "SAGE" },
+    { "slug": "arpsych", "name": "Annual Review of Psychology", "issns": ["0066-4308", "1545-2085"], "publisher": "Annual Reviews" },
+    { "slug": "bjps", "name": "British Journal of Political Science", "issns": ["0007-1234", "1469-2112"], "publisher": "Cambridge University Press" },
+    { "slug": "ipmj", "name": "International Public Management Journal", "issns": ["1096-7494", "1559-3169"], "publisher": "Taylor & Francis" },
+    { "slug": "cognition", "name": "Cognition", "issns": ["0010-0277", "1873-7838"], "publisher": "Elsevier" },
+    { "slug": "bjsp", "name": "British Journal of Social Psychology", "issns": ["0144-6665", "2044-8309"], "publisher": "Wiley" },
+    { "slug": "jpsp", "name": "Journal of Personality and Social Psychology", "issns": ["0022-3514", "1939-1315"], "publisher": "American Psychological Association" },
+    { "slug": "bjp", "name": "British Journal of Psychology", "issns": ["0007-1269", "2044-8295"], "publisher": "Wiley" },
+    { "slug": "jepg", "name": "Journal of Experimental Psychology: General", "issns": ["0096-3445", "1939-2222"], "publisher": "American Psychological Association" },
+    { "slug": "jpam", "name": "Journal of Policy Analysis and Management", "issns": ["0276-8739", "1520-6688"], "publisher": "Wiley" },
+    { "slug": "apsr", "name": "American Political Science Review", "issns": ["0003-0554", "1537-5943"], "publisher": "Cambridge University Press" },
+    { "slug": "ajps", "name": "American Journal of Political Science", "issns": ["0092-5853", "1540-5907"], "publisher": "Wiley" },
+    { "slug": "jop", "name": "The Journal of Politics", "issns": ["0022-3816", "1468-2508"], "publisher": "University of Chicago Press" }
   ]
 }

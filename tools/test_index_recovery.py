@@ -45,6 +45,43 @@ class IndexRecovery(unittest.TestCase):
     def manifest(self):
         return json.loads((self.data / "index.json").read_text(encoding="utf-8"))
 
+    def test_history_preserves_the_partial_last_day(self):
+        rows = [{"publication_date": d} for d in ("2026-06-02", "2026-06-01", "2026-06-01")]
+        with patch.object(fetch, "works_page", return_value=(rows, 4)):
+            ready, until = fetch.history_batch(self.journals[0], "2026-07-01")
+        self.assertEqual(ready, rows[:1])
+        self.assertEqual(until, "2026-06-01")
+
+    def test_large_issue_uses_numbered_pages_and_advances_one_day(self):
+        day = "2026-03-01"
+        issue = [{"publication_date": day, "doi": str(i)} for i in range(201)]
+        self.service.side_effect = [io.BytesIO(json.dumps({
+            "meta": {"count": n}, "results": rows
+        }).encode()) for n, rows in ((250, issue[:200]), (201, issue[:200]), (201, issue[200:]))]
+        rows, until = fetch.history_batch(self.journals[0], day)
+        self.assertEqual(rows, issue)
+        self.assertEqual(until, "2026-02-28")
+        self.assertIn("&page=2&", self.service.call_args.args[0].full_url)
+
+    def test_history_rotates_after_error_and_resumes_without_skipping(self):
+        state = {"backfill_done": {}, "backfill_until": dict.fromkeys(["a", "b"], "2026-05-01")}
+        with patch.object(fetch, "history_batch", side_effect=[OSError(), ([], None), ([], "2026-04-30")]):
+            fetch.resume_history(self.journals, state, 2)
+            self.assertEqual(state["backfill_next"], "b")
+            self.assertEqual(state["backfill_until"]["a"], "2026-05-01")
+            fetch.resume_history(self.journals, state, 2)
+        self.assertEqual(state["backfill_done"], {"b": True})
+        self.assertEqual(state["backfill_until"], {"a": "2026-04-30"})
+
+    def test_recent_updates_continue_during_backfill(self):
+        state = {"backfill_done": {"a": True}, "backfill_until": {"b": "2026-05-01"}}
+        fetch.save_json(str(self.data / "state.json"), state)
+        with patch.object(fetch, "fetch_works", return_value=[]) as read, patch.object(fetch, "EMB_KEY", ""):
+            fetch.main()
+        self.assertEqual(read.call_count, 2)
+        self.assertNotIn("backfill_until", self.manifest()["journals"][0])
+        self.assertEqual(self.manifest()["journals"][1]["backfill_until"], "2026-05-01")
+
     def test_unauthorized_stops_after_one_call_but_keeps_metadata(self):
         self.service.side_effect = rejected()
         fetch.main()

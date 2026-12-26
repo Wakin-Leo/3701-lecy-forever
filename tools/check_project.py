@@ -131,6 +131,9 @@ class Audit:
         config = self.load(self.root / "site-config.json")
         catalog, cat_errors = self.catalogue(journals)
         indexed, index_errors = self.catalogue(manifest, manifest=True)
+        self.cutoffs = {slug: j.get("backfill_until") for slug, j in indexed.items()}
+        all_issns = [v for j in catalog.values() for v in j.get("issns", []) if isinstance(v, str) and v] if not cat_errors else []
+        cat_errors += len(all_issns) - len(set(all_issns))
         self.reported_pending = manifest.get("pending_vectors") if isinstance(manifest, dict) else None
         config_errors = int(not isinstance(config, dict))
         if isinstance(config, dict):
@@ -284,11 +287,18 @@ class Audit:
             return
         done = state["backfill_done"]
         invalid = sum(type(v) is not bool for v in done.values())
+        cutoffs = state.get("backfill_until", {})
+        if not isinstance(cutoffs, dict):
+            self.add("backfill_state", errors=1)
+            return
+        invalid += sum(not iso_date(d) or done.get(s) is True for s, d in cutoffs.items())
+        invalid += sum(self.cutoffs.get(s) != cutoffs.get(s) for s in catalog)
+        active = sum(s in cutoffs and bool(actual_years.get(s)) for s in catalog)
         missing = sum(done.get(slug) is not True for slug in catalog)
         empty = sum(done.get(slug) is True and not actual_years.get(slug) for slug in catalog)
         obsolete = len(set(done) - set(catalog))
-        self.add("backfill_state", errors=invalid, warnings=missing + empty + obsolete,
-                 pending_journals=missing, completed_without_shards=empty, retained_inactive_states=obsolete)
+        self.add("backfill_state", errors=invalid, warnings=max(0, missing - active) + empty + obsolete,
+                 pending_journals=missing, in_progress=active, completed_without_shards=empty, retained_inactive_states=obsolete)
 
     def user_data(self, all_dois):
         errors = 0

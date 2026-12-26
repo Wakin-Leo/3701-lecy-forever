@@ -10,14 +10,19 @@
   var ROUTES = ["latest", "archive", "favs", "notes", "admin"];
 
   /* field taxonomy: slug -> field key */
-  var FIELD_ORDER = ["pa", "polisci", "psych", "ling", "crisis", "other"];
-  var FIELD_LABEL = { pa: "PA", polisci: "政治学", psych: "心理学", ling: "语言学", crisis: "危机应对", other: "其他" };
+  var FIELD_ORDER = ["pa", "polisci", "psych", "ling", "crisis", "management", "other"];
+  var FIELD_LABEL = { pa: "PA", polisci: "政治学", psych: "心理学", ling: "语言学", crisis: "危机应对",
+    management: "管理科学", other: "其他" };
   var JFIELD = {
     "pub-admin": "pa", "par": "pa", "pmr": "pa", "governance": "pa", "jpart": "pa",
     "ppmg": "pa", "reg-gov": "pa", "policy-sci": "pa", "policy-politics": "pa",
     "ppa": "pa", "policy-studies": "pa", "jpp": "pa", "rpr": "pa", "japp": "pa",
-    "polcomm": "polisci", "polpsych": "polisci",
-    "jesp": "psych",
+    "roppa": "pa", "giq": "pa", "arpa": "pa", "ipmj": "pa", "jpam": "pa",
+    "polcomm": "polisci", "polpsych": "polisci", "bjps": "polisci",
+    "apsr": "polisci", "ajps": "polisci", "jop": "polisci",
+    "jesp": "psych", "johp": "psych", "aropob": "psych", "chb": "psych",
+    "arpsych": "psych", "cognition": "psych", "bjsp": "psych", "jpsp": "psych",
+    "bjp": "psych", "jepg": "psych", "mgmt-sci": "management",
     "das": "ling", "jlp": "ling", "appl-ling": "ling", "ling-typ": "ling",
     "appl-corpus-ling": "ling", "j-socioling": "ling", "cds": "ling",
     "jlsp": "ling", "ijld": "ling", "discourse-edu": "ling",
@@ -403,6 +408,7 @@
   });
 
   function renderLatest() {
+    var generation = S.latestGeneration = (S.latestGeneration || 0) + 1;
     S.semActive = false;
     S.mode = "browse";
     var container = $("latest-list");
@@ -421,6 +427,7 @@
     for (var y = thisYear; y >= +cut.slice(0, 4); y--) years.push(String(y));
     var jobs = [], unavailable = 0;
     S.manifest.journals.forEach(function (j) {
+      if (S.activeJournals && !S.activeJournals.has(j.slug)) return;
       years.forEach(function (y) {
         if (j.years && j.years[y]) jobs.push(loadShard(j.slug, y).then(function (d) {
           if (!d) { unavailable++; return []; }
@@ -432,7 +439,7 @@
     var jmap = {};
     S.manifest.journals.forEach(function (j) { jmap[j.slug] = j.name; });
     Promise.all(jobs).then(function (sets) {
-      if (S.mode !== "browse" || S.semActive) return;
+      if (generation !== S.latestGeneration || S.mode !== "browse" || S.semActive) return;
       if (unavailable && unavailable === jobs.length) {
         $("stats").textContent = "";
         container.textContent = "题录加载失败，请检查网络后刷新页面。";
@@ -513,6 +520,8 @@
     var slug = $("arc-journal").value;
     var j = S.manifest.journals.filter(function (x) { return x.slug === slug; })[0];
     var ys = $("arc-year");
+    $("history-status").textContent = j.backfill_until
+      ? j.backfill_until + " 及以前的题录正在分批补录。" : "";
     ys.innerHTML = "";
     Object.keys(j.years || {}).sort().reverse().forEach(function (y) {
       var o = document.createElement("option");
@@ -529,10 +538,11 @@
     container.innerHTML = '<div class="loading">正在加载题录…</div>';
     var jmap = {}; jmap[slug] = $("arc-journal").selectedOptions[0].textContent;
     loadShard(slug, year).then(function (d) {
+      if ($("arc-journal").value !== slug || $("arc-year").value !== year) return;
       if (!d) { container.textContent = "该年度题录加载失败，请刷新重试。"; return; }
       d.forEach(function (w) { w._slug = slug; });
-      // 回溯页是浏览视图：不受搜索词/时间段影响
-      renderGrouped(d.filter(function (w) { return passesFilters(w, true); }), container, jmap);
+      // Archive has its own journal selector, independent of the latest view.
+      renderGrouped(d.filter(function (w) { return !S.unreadOnly || !isRead(w.doi); }), container, jmap);
     });
   }
 
@@ -1048,6 +1058,7 @@
   try { S.titleZh = JSON.parse(localStorage.getItem(TITLE_ZH_KEY) || "{}"); }
   catch (e) { S.titleZh = {}; }
   var titleInflight = {};
+  var titleObservers = new Map();
 
   function persistTitleZh() {
     try { localStorage.setItem(TITLE_ZH_KEY, JSON.stringify(S.titleZh)); } catch (e) { /* quota */ }
@@ -1059,16 +1070,44 @@
   }
 
   function translateTitles(container) {
+    titleObservers.forEach(function (observer, owner) {
+      if (owner === container || !owner.isConnected) {
+        observer.disconnect();
+        titleObservers.delete(owner);
+      }
+    });
     var sec = container.closest("section");
     if (sec && sec.hidden) return;   // only translate what is on screen
-    container.querySelectorAll(".entry").forEach(function (entry) {
+    var entries = container.querySelectorAll(".entry");
+    entries.forEach(function (entry) {
       var zh = S.titleZh[entry.dataset.doi];
       if (zh) fillTitleZh(entry, zh);
     });
     var cfg = trConfig();
     if (!cfg.key) return;
+    // Large feeds can now contain thousands of titles. Translate near the reader.
+    if (entries.length > 50 && typeof IntersectionObserver !== "undefined") {
+      var observer = new IntersectionObserver(function (changes) {
+        var visible = [];
+        changes.forEach(function (change) {
+          if (!change.isIntersecting || !change.target.isConnected) return;
+          observer.unobserve(change.target);
+          visible.push(change.target);
+        });
+        if (visible.length && !(sec && sec.hidden)) translateBatch(container, cfg, visible);
+      }, { rootMargin: "800px 0px" });
+      titleObservers.set(container, observer);
+      entries.forEach(function (entry) {
+        if (!S.titleZh[entry.dataset.doi]) observer.observe(entry);
+      });
+      return;
+    }
+    translateBatch(container, cfg, entries);
+  }
+
+  function translateBatch(container, cfg, entries) {
     var pending = [];
-    container.querySelectorAll(".entry").forEach(function (entry) {
+    entries.forEach(function (entry) {
       var doi = entry.dataset.doi;
       var w = S.workIndex[doi];
       if (!w || S.titleZh[doi] || titleInflight[doi]) return;
@@ -1102,8 +1141,9 @@
           }
           if (zh) {
             S.titleZh[b.doi] = zh;
-            var entry = container.querySelector('.entry[data-doi="' + b.doi + '"]');
-            if (entry) fillTitleZh(entry, zh);
+            document.querySelectorAll('.entry[data-doi="' + CSS.escape(b.doi) + '"]').forEach(function (entry) {
+              fillTitleZh(entry, zh);
+            });
           }
         });
         persistTitleZh();
@@ -1494,8 +1534,10 @@
         S.jColor[j.slug] = PALETTE[i % PALETTE.length];
         S.jBySlug[j.slug] = j;
       });
+      var importing = m.journals.filter(function (j) { return !!j.backfill_until; }).length;
       $("updated-line").textContent = "题录采集于 " + m.updated +
         " · 收录 " + m.journals.length + " 种期刊" +
+        (importing ? " · " + importing + " 种期刊正在补录往期" : "") +
         (m.pending_vectors ? " · 全站 " + m.pending_vectors + " 篇待加入语义检索" : "");
       restoreFilter();
       renderChips();
