@@ -1009,7 +1009,8 @@
         loadPersonalData();
       }
       if (!d.ai) throw new Error("翻译和语义检索暂不可用，请检查本机服务。");
-      if (d.model !== AI_MODEL || d.dim !== 1024) {
+      if (d.model !== AI_MODEL || d.dim !== 1024 ||
+          d.chat !== "gpt-6.1-terra" || d.abstract !== "gpt-6.1-terra") {
         throw new Error("本机模型配置与网站不一致，请更新本机服务。");
       }
       S.aiReady = true;
@@ -1037,7 +1038,7 @@
 
   /* ----- title auto-translation (batched, cached in this browser) ----- */
 
-  var TITLE_ZH_KEY = "title_zh_luna_v2";
+  var TITLE_ZH_KEY = "title_zh_terra_6_1_v1";
   try { S.titleZh = JSON.parse(localStorage.getItem(TITLE_ZH_KEY) || "{}"); }
   catch (e) { S.titleZh = {}; }
   var titleInflight = {};

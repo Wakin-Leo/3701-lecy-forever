@@ -51,6 +51,11 @@ class Sync(unittest.TestCase):
 
 
 class Models(unittest.TestCase):
+    def test_translation_model_and_cost(self):
+        self.assertEqual(ai.TRANSLATION_MODEL, "gpt-6.1-terra")
+        self.assertEqual(ai.RATES[ai.TRANSLATION_MODEL], (1.0, 5.0))
+        self.assertEqual(ai.LIMIT, 1.50)
+
     def test_ceiling(self):
         with tempfile.TemporaryDirectory() as d, patch.object(ai, "COSTS", Path(d)/"usage.json"):
             self.assertEqual(ai.account(1.25),1.25)
