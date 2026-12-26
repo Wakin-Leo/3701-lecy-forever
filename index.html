@@ -13,24 +13,11 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='none' stroke='%231f3a5f' stroke-width='4'/%3E%3Ctext x='32' y='43' font-family='Georgia' font-size='30' fill='%231f3a5f' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261226">
 </head>
 <body>
 
-<div id="gate">
-  <form id="gate-form" autocomplete="off">
-    <div class="gate-box">
-      <div class="gate-mark">A</div>
-      <div class="gate-title">Academic Daily Digest</div>
-      <div class="gate-sub">私人期刊题录 · 每日更新</div>
-      <input type="password" id="gate-input" placeholder="口令" required>
-      <button type="submit">进 入</button>
-      <div id="gate-err"></div>
-    </div>
-  </form>
-</div>
-
-<div id="app" hidden>
+<div id="app">
   <header>
     <div class="wrap header-row">
       <h1 id="site-title">Academic Daily Digest</h1>
@@ -42,7 +29,7 @@
         <a href="#admin" data-route="admin">期刊管理</a>
       </nav>
     </div>
-    <div class="wrap" id="updated-line"></div>
+    <div class="wrap" id="updated-line" role="status">正在加载题录…</div>
   </header>
 
   <main class="wrap">
@@ -97,7 +84,7 @@
 
       <div class="admin-block">
         <h3>GitHub 令牌</h3>
-        <p class="muted">令牌用于把期刊清单、收藏和笔记写回仓库，只保存在您自己的浏览器里，不经过任何第三方。</p>
+        <p class="muted">浏览和关键词搜索无需登录。站主可用 GitHub 令牌同步收藏、笔记和已读记录，或管理期刊。令牌只保存在本浏览器，清空后保存即可断开连接。</p>
         <details>
           <summary>如何创建一个令牌（约 1 分钟）</summary>
           <ol>
@@ -161,15 +148,6 @@
         <button id="commit-journals" class="primary">保存到仓库</button>
         <span id="commit-status" class="muted"></span>
       </div>
-
-      <div class="admin-block">
-        <h3>修改进站口令</h3>
-        <div class="row">
-          <input type="password" id="new-pass" placeholder="新口令（至少 6 位）">
-          <button id="change-pass">修改</button>
-        </div>
-        <span id="pass-status" class="muted"></span>
-      </div>
     </section>
   </main>
 </div>
@@ -178,6 +156,6 @@
 <div id="fav-picker" hidden></div>
 <div id="toast" hidden></div>
 
-<script src="app.js"></script>
+<script src="app.js?v=20261226"></script>
 </body>
 </html>

@@ -131,12 +131,12 @@ class Audit:
         config = self.load(self.root / "site-config.json")
         catalog, cat_errors = self.catalogue(journals)
         indexed, index_errors = self.catalogue(manifest, manifest=True)
+        self.reported_pending = manifest.get("pending_vectors") if isinstance(manifest, dict) else None
         config_errors = int(not isinstance(config, dict))
         if isinstance(config, dict):
             config_errors += int(not isinstance(config.get("title"), str))
             config_errors += int(not isinstance(config.get("translate"), bool))
-            password = config.get("password_sha256")
-            config_errors += int(not isinstance(password, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", password))
+            config_errors += int("password_sha256" in config)
         self.add("key_json_shapes", errors=cat_errors + index_errors + config_errors)
         mismatch = len(set(catalog) ^ set(indexed))
         for slug in set(catalog) & set(indexed):
@@ -266,8 +266,12 @@ class Audit:
             counts["eligible_articles"] += len(eligible)
             counts["covered_articles"] += len(eligible & valid_by_shard.get(key, set()))
         counts["pending_vectors"] = counts["eligible_articles"] - counts["covered_articles"]
+        if self.reported_pending is not None:
+            counts["incorrect_pending_count"] = int(
+                type(self.reported_pending) is not int or self.reported_pending != counts["pending_vectors"]
+            )
         error_keys = ("invalid_embedding_shapes", "invalid_dimensions", "invalid_embedding_doi_shapes",
-                      "invalid_vector_lengths", "invalid_base64_vectors")
+                      "invalid_vector_lengths", "invalid_base64_vectors", "incorrect_pending_count")
         coverage = round(100 * counts["covered_articles"] / counts["eligible_articles"], 4) if counts["eligible_articles"] else 100.0
         self.add("embedding_integrity_and_coverage", errors=sum(counts[k] for k in error_keys),
                  warnings=counts["pending_vectors"] + counts["vectors_without_article_in_same_shard"],

@@ -37,3 +37,14 @@ jobs:
           git add data
           git diff --cached --quiet || git commit -m "data: update $(date -u +%F)"
           git push
+      - name: verify semantic coverage after publishing metadata
+        run: |
+          python - <<'PY'
+          import json
+          with open("data/index.json", encoding="utf-8") as source:
+              pending = json.load(source)["pending_vectors"]
+          if pending:
+              print(f"::error title=Semantic index incomplete::Metadata saved. {pending} titles still need embeddings.")
+              raise SystemExit(1)
+          print("All eligible titles indexed.")
+          PY

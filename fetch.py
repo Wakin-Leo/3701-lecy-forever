@@ -13,11 +13,13 @@ Data layout (repo root):
   data/index.json          manifest consumed by the site
   data/state.json          internal state (backfill progress)
 """
+import http.client
 import json
 import math
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, timedelta
@@ -232,7 +234,11 @@ EMB_URL = "https://api.siliconflow.cn/v1/embeddings"
 EMB_MODEL = "BAAI/bge-m3"
 EMB_DIM = 1024
 EMB_BATCH = 32
-EMB_KEY = os.environ.get("SILICONFLOW_API_KEY", "")
+EMB_KEY = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+
+
+class EmbeddingUnavailable(Exception):
+    """Stop this run's embedding work without dropping journal updates."""
 
 
 def emb_path(slug, year):
@@ -240,7 +246,7 @@ def emb_path(slug, year):
 
 
 def embed_batch(texts, key):
-    """POST texts to the embeddings endpoint; splits the batch on API errors."""
+    """Split invalid inputs only. Retrying a rejected key per title cannot help."""
     if not texts:
         return []
     payload = {"model": EMB_MODEL, "input": texts}
@@ -251,14 +257,25 @@ def embed_batch(texts, key):
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.load(resp)
-        return [d["embedding"] for d in sorted(data["data"], key=lambda x: x["index"])]
-    except Exception as exc:  # noqa: BLE001
+        rows = sorted(data["data"], key=lambda x: x["index"])
+        if [d["index"] for d in rows] != list(range(len(texts))):
+            raise EmbeddingUnavailable("incomplete embedding response")
+        vectors = [d["embedding"] for d in rows]
+        if not all(isinstance(v, list) and len(v) == EMB_DIM and any(v)
+                   and all(isinstance(x, (float, int)) and math.isfinite(x) for x in v)
+                   for v in vectors):
+            raise EmbeddingUnavailable("invalid embedding dimensions or values")
+        return vectors
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (400, 413, 422):
+            raise EmbeddingUnavailable(f"HTTP {exc.code}") from None
         if len(texts) == 1:
-            print(f"  embedding failed for one title: {exc}")
+            print(f"  embedding skipped one invalid input (HTTP {exc.code})")
             return [None]
         mid = len(texts) // 2
-        print(f"  embedding batch of {len(texts)} failed ({exc}); splitting")
         return embed_batch(texts[:mid], key) + embed_batch(texts[mid:], key)
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+        raise EmbeddingUnavailable(type(exc).__name__) from None
 
 
 def quantize_b64(vec):
@@ -294,8 +311,9 @@ def embed_journal(slug, key):
                 if vec:
                     shard["items"][doi] = quantize_b64(vec)
                     n += 1
+            if any(vecs):
+                save_json(emb_path(slug, year), shard)
             time.sleep(0.2)
-        save_json(emb_path(slug, year), shard)
     return n
 
 
@@ -310,7 +328,7 @@ def embed_all_pending(journals):
 
 
 def rebuild_manifest(journals):
-    manifest = {"updated": date.today().isoformat(), "journals": []}
+    manifest = {"updated": date.today().isoformat(), "journals": [], "pending_vectors": 0}
     for j in journals:
         jdir = os.path.join(DATA, j["slug"])
         years = {}
@@ -319,6 +337,10 @@ def rebuild_manifest(journals):
                 if fn.endswith(".json") and fn[:4].isdigit():
                     shard = load_json(os.path.join(jdir, fn), [])
                     years[fn[:4]] = len(shard)
+                    indexed = load_json(emb_path(j["slug"], fn[:4]), {"items": {}})["items"]
+                    manifest["pending_vectors"] += sum(
+                        1 for w in shard if w.get("doi") and w.get("t") and w["doi"] not in indexed
+                    )
         entry = dict(j)
         for issn in j.get("issns", []):
             st = source_stats(issn)
@@ -328,6 +350,7 @@ def rebuild_manifest(journals):
         entry["years"] = dict(sorted(years.items(), reverse=True))
         manifest["journals"].append(entry)
     save_json(os.path.join(DATA, "index.json"), manifest)
+    return manifest["pending_vectors"]
 
 
 def main():
@@ -358,9 +381,14 @@ def main():
             n = upsert_works(j["slug"], works)
             print(f"  -> {n} records merged")
 
-    embed_all_pending(journals)
-    rebuild_manifest(journals)
-    print("manifest rebuilt")
+    try:
+        embed_all_pending(journals)
+    except EmbeddingUnavailable as exc:
+        print(f"::warning title=Semantic indexing paused::{exc}. Check the embedding service and SILICONFLOW_API_KEY.")
+    pending = rebuild_manifest(journals)
+    print(f"manifest rebuilt; pending vectors={pending}")
+    if pending:
+        print(f"::warning title=Incomplete semantic index::{pending} titles are only available in keyword search.")
 
 
 if __name__ == "__main__":

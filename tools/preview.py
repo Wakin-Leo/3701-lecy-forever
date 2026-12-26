@@ -27,8 +27,9 @@ GUARD = r'''"use strict";
   const response = (v, status = 200) => Promise.resolve(new Response(JSON.stringify(v), {
     status, headers: {"Content-Type": "application/json"}
   }));
-  sessionStorage.setItem("gate", "1");
-  localStorage.setItem("gh_token", "preview-only-not-a-credential");
+  const guest = new URLSearchParams(location.search).has("guest");
+  if (guest) localStorage.removeItem("gh_token");
+  else localStorage.setItem("gh_token", "preview-only-not-a-credential");
   // Use no translation key; production keys must never be configured on this origin.
   localStorage.removeItem("tr_key");
   window.__DIGEST_PREVIEW__ = {files, requests: [], reset() {
@@ -44,6 +45,9 @@ GUARD = r'''"use strict";
       return originalFetch(input, options);
     }
     const prefix = "/repos/Wakin-Leo/3701-lecy-forever/contents/";
+    if (url.hostname === "api.github.com" && url.pathname === "/user") {
+      return guest ? response({}, 401) : response({id: 203160330});
+    }
     if (url.hostname === "api.github.com" && url.pathname.startsWith(prefix)) {
       const path = decodeURIComponent(url.pathname.slice(prefix.length));
       if (method === "GET") {

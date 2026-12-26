@@ -11,17 +11,18 @@
 | 路径 | 作用 |
 | --- | --- |
 | `index.html`、`styles.css`、`app.js` | 页面、阅读室主题、hash 路由、题录、搜索、翻译和个人操作 |
-| `site-config.json` | 标题与进站口令哈希 |
+| `site-config.json` | 站点标题与原有翻译配置。浏览题录无需口令 |
 | `journals.json` | 后台关注期刊清单 |
 | `fetch.py` | OpenAlex 采集、PDF 补全、题录合并、向量生成、索引重建 |
 | `embed_backfill.py` | 存量标题向量补全；会调用外部服务 |
 | `.github/workflows/daily.yml` | 现配置北京时间每日 06:17 采集，也支持手动与指定文件变更触发 |
 | `tools/check_project.py` | 语法与数据一致性检查，覆盖范围以报告为准 |
-| `tools/test_reading_search.cjs` | 使用合成数据和 mock fetch 回归验证搜索并发、未读筛选与翻译已读行为；不调用真实 API |
+| `tools/test_reading_search.cjs` | 离线验证访客和站主流程、搜索并发、加载失败、未读筛选与翻译已读行为 |
+| `tools/test_index_recovery.py` | 使用模拟响应验证认证失败、部分保存、恢复补录和异常响应处理 |
 | `tools/status.py` | 只读检查本地 Git、GitHub Pages、每日任务和仓库密信名称；不读取密信值 |
 | `tools/preview.py`、`tools/snapshot.py` | 隔离预览与本地恢复材料 |
 
-页面路由为 `#home`、`#latest`、`#archive`、`#favs`、`#notes`、`#bean`、`#admin`。罐头模块含日志、纪念日与作品，按个人数据处理。
+默认打开最新题录。现有页面为 `#latest`、`#archive`、`#favs`、`#notes`、`#admin`。首页区分题录采集日期和文章发表日期。更新脚本或样式版本时，同步修改 `index.html` 和 `sw.js` 中的路径。
 
 题录流为 `journals.json` → `fetch.py` → `data/<slug>/<year>.json` → `data/index.json` → 浏览器按需读取。`data/state.json` 记录回溯进度，不随意重置。题录字段包括 `doi`、`t`（标题）、`a`（作者数组）、`d`（发表日期）、`abs`、`oa`、`url`、`pdf`、`k`（关键词）。后台按 DOI 合并同一期刊同一年记录；缺少 DOI 或发表日期的记录不会进入分片。
 
@@ -29,7 +30,9 @@
 
 向量流为标题 → SiliconFlow `BAAI/bge-m3` → 单位归一化 → int8/Base64 → `data/emb/<slug>/<year>.json`。当前 1024 维，按 DOI 保存；换模型或编码须同步考虑后台、存量与前端。关键词搜索扫描所选期刊和年份，按日期最多显示 300 条；“综合检索”含标题、摘要、关键词、刊名和学科名。语义检索搜索标题向量，现 cosine similarity 阈值 0.45，最多 50 条，不等同全文搜索；开启“仅看未读”时先排除已读再取前 50 条，不要求标题包含字面查询词。单次搜索的分片扫描和语义结果题录读取分别最多并发 6 路。
 
-个人数据从 `user/*.json` 读取，通过 GitHub Contents API 保存；划线同时生成 `notes/摘要笔记.md`。GitHub token、翻译配置、Key、筛选与标题译文缓存保存在浏览器 `localStorage`，进站状态保存在 `sessionStorage`。标题每批 10 条自动翻译并本地缓存；摘要点击后显示 EN/ZH，译文主要留在页面内存。已读延迟约 2 秒保存，点击 DOI/PDF 或成功显示摘要译文会标已读；缺少翻译 Key、翻译失败或收起已有译文不改变未读状态。
+日常任务先提交采集结果，再检查 `data/index.json` 中的 `pending_vectors`。该值统计有标题及 DOI、但在对应期刊年份缺少向量的记录。认证失败时，本轮停止请求并保留成功批次。若最后一步报错，先检查题录是否已提交，再查看向量服务的错误类型。HTTP 401 时检查 GitHub Actions 仓库密钥 `SILICONFLOW_API_KEY`。更新后从 `main` 重新启动 digest 或等下次调度，任务会补齐缺口。通过离线检查核对实际覆盖数。浏览器中的查询 Key 需要单独配置。
+
+访客可浏览和检索题录，已读标记只在当前页面有效。浏览器保存 GitHub token 后，页面核对站主账号，通过 GitHub Contents API 读取收藏、划线与已读记录。同步失败时不允许用空记录覆盖远端文件。划线同时生成 `notes/摘要笔记.md`。GitHub token、翻译配置、Key、筛选与标题译文缓存保存在浏览器 `localStorage`。标题每批 10 条自动翻译并本地缓存。摘要点击后显示 EN/ZH，译文主要留在页面内存。已读延迟约 2 秒保存，点击 DOI/PDF 或成功显示摘要译文会标已读。缺少翻译 Key、翻译失败或收起已有译文不改变未读状态。
 
 ## 隔离预览与快照
 
@@ -38,6 +41,7 @@
 ```text
 python tools/check_project.py
 node --test tools/test_reading_search.cjs
+python -B tools/test_index_recovery.py -v
 python tools/status.py
 python tools/preview.py
 python tools/preview.py --port 8766
@@ -45,7 +49,7 @@ python tools/snapshot.py
 python tools/snapshot.py --output ../work/backups/before-change
 ```
 
-预览默认 `127.0.0.1:8765`，只监听回环地址。它注入醒目标记并在本地模拟通过门屏；真实个人目录不提供给浏览器，个人内容使用合成数据。GitHub Contents 保存由本地模拟处理，写入当前标签页的 `sessionStorage`，不写磁盘或远端。关闭该会话后不要期待测试数据长期保存。
+预览默认 `127.0.0.1:8765`，只监听回环地址。默认模拟站主，访问 `/?guest=1` 测试访客。真实个人目录不提供给浏览器，个人内容使用合成数据。GitHub Contents 保存由本地模拟处理，写入当前标签页的 `sessionStorage`，不写磁盘或远端。关闭该会话后不要期待测试数据长期保存。
 
 外部 fetch/API 被阻断；翻译和语义请求返回本地 403，不生成替代译文或模拟语义结果。预览覆盖页面、题录与个人操作的本地流程，不能证明真实翻译、语义服务或远端保存正常。运行后应确认允许路径、个人目录隔离与网络阻断实际生效；使用独立浏览器会话，不在预览源配置真实凭据。
 
@@ -95,7 +99,7 @@ git rebase '@{upstream}'
 
 | 问题 | 当前证据与影响 |
 | --- | --- |
-| 静态个人文件的隐私边界 | 前端口令仅浏览器比对。接管时仓库公开，部分个人文件可不经网页口令读取；修改口令不能解决该边界。 |
+| 静态个人文件的隐私边界 | 访客界面不加载个人记录，公开仓库和静态文件本身仍允许直接访问。 |
 | 跨设备覆盖与划线同步 | 部分保存使用浏览器完整状态；划线 JSON/Markdown 非原子提交。 |
 | 部分旧说明待整理 | 顶部保留未使用的 30 天常量，实际浏览 90 天；README 未完整覆盖新增功能。 |
 

@@ -9,7 +9,7 @@ const source = fs.readFileSync(sourcePath, 'utf8');
 const marker = '  /* ---------- global event delegation ---------- */';
 assert.equal(source.split(marker).length, 2, 'Locate the application logic without booting the site');
 const instrumented = source.slice(0, source.indexOf(marker)) +
-  '\n globalThis.testApi = {S, runKeywordSearch, runSemantic, translateEntry};\n})();';
+  '\n globalThis.testApi = {S, runKeywordSearch, runSemantic, translateEntry, loadPersonalData, requireToken, saveRead, renderFavs, renderNotes};\n})();';
 const pause = () => new Promise(resolve => setTimeout(resolve, 2));
 const response = (data, status = 200) => ({ok: status < 400, status, json: async () => data});
 
@@ -64,8 +64,58 @@ function harness(handler = () => { throw new Error('Unexpected request'); }) {
     entries.push(entry);
     return {doi, btn, box, readButton};
   }
-  return {api, node, calls, peak, configureKey, translationEntry};
+  return {api, node, calls, peak, configureKey, translationEntry, storage};
 }
+
+test('a guest can open the site without reading or writing personal files', async () => {
+  const h = harness();
+  await h.api.loadPersonalData();
+  h.api.renderFavs();
+  h.api.renderNotes();
+  h.api.saveRead();
+  assert.equal(h.api.requireToken(), false);
+  assert.match(h.node('fav-list').textContent, /站主/);
+  assert.match(h.node('notes-list').textContent, /站主/);
+  assert.deepEqual(h.calls, []);
+});
+
+test('an unrelated GitHub account cannot load the personal views', async () => {
+  const h = harness(() => response({id: 1}));
+  h.storage.set('gh_token', 'synthetic');
+  await h.api.loadPersonalData();
+  assert.equal(h.api.requireToken(), false);
+  assert.deepEqual(h.calls, [{url: 'https://api.github.com/user', method: 'GET'}]);
+});
+
+function ownerSession(broken) {
+  const h = harness(url => {
+    if (url === 'https://api.github.com/user') return response({id: 203160330});
+    if (broken && url.endsWith('/highlights.json')) return response({}, 503);
+    const data = url.endsWith('/read.json') ? {items: ['10.test/example']} : {categories: ['待读'], items: []};
+    return response({content: Buffer.from(JSON.stringify(data)).toString('base64')});
+  });
+  h.storage.set('gh_token', 'synthetic');
+  return h;
+}
+
+test('partial personal data never enables saving empty records', async () => {
+  const h = ownerSession(true);
+  await h.api.loadPersonalData();
+  h.api.saveRead();
+  assert.equal(h.api.S.personal, 'error');
+  assert.equal(h.api.requireToken(), false);
+  assert.equal(h.calls.length, 4);
+  assert.ok(h.calls.every(c => c.method === 'GET'));
+});
+
+test('owner sync loads all three files and decodes Chinese categories', async () => {
+  const h = ownerSession(false);
+  await h.api.loadPersonalData();
+  assert.equal(h.api.requireToken(), true);
+  assert.equal(h.api.S.favs.categories[0], '待读');
+  assert.equal(h.api.S.read.items[0], '10.test/example');
+  assert.equal(h.calls.length, 4);
+});
 
 function corpus(h, count, readCount = 0) {
   const year = new Date().getFullYear();
@@ -103,6 +153,22 @@ test('keyword search bounds parallel shard loads and completes every shard', asy
   assert.equal(h.calls.length, 23);
   assert.equal((h.node('latest-list').innerHTML.match(/class="entry(?: is-read)?"/g) || []).length, 23);
   assert.match(h.node('latest-list').innerHTML, /命中 23 条/);
+});
+
+test('incomplete keyword results are labeled and a retry reloads the missing shard', async () => {
+  let data, failed = false;
+  const h = harness(url => {
+    if (!failed) { failed = true; return response({}, 503); }
+    return response(data.get(url));
+  });
+  data = corpus(h, 3);
+  await h.api.runKeywordSearch();
+  assert.match(h.node('stats').textContent, /1 份题录加载失败/);
+  assert.match(h.node('latest-list').innerHTML, /命中 2 条/);
+  await h.api.runKeywordSearch();
+  assert.doesNotMatch(h.node('stats').textContent, /加载失败/);
+  assert.match(h.node('latest-list').innerHTML, /命中 3 条/);
+  assert.equal(h.calls.length, 4);
 });
 
 test('keyword search keeps title-only, year and unread filters', async () => {

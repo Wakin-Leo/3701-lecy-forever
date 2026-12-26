@@ -28,7 +28,7 @@
   };
 
   var S = {
-    config: null,
+    personal: "guest",
     manifest: null,
     jBySlug: {},
     shardCache: {},   // "slug/year" -> array
@@ -74,41 +74,6 @@
     if (!sticky) toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
   }
 
-  /* ---------- gate ---------- */
-
-  function sha256Hex(text) {
-    var enc = new TextEncoder().encode(text);
-    return crypto.subtle.digest("SHA-256", enc).then(function (buf) {
-      return Array.prototype.map.call(new Uint8Array(buf), function (b) {
-        return ("0" + b.toString(16)).slice(-2);
-      }).join("");
-    });
-  }
-
-  function initGate() {
-    if (sessionStorage.getItem("gate") === "1") { enterApp(); return; }
-    $("gate-form").addEventListener("submit", function (e) {
-      e.preventDefault();
-      sha256Hex($("gate-input").value).then(function (h) {
-        if (h === S.config.password_sha256) {
-          sessionStorage.setItem("gate", "1");
-          enterApp();
-        } else {
-          $("gate-err").textContent = "口令不正确";
-          $("gate-input").value = "";
-          $("gate-input").focus();
-        }
-      });
-    });
-    $("gate-input").focus();
-  }
-
-  function enterApp() {
-    $("gate").hidden = true;
-    $("app").hidden = false;
-    boot();
-  }
-
   /* ---------- plain data reads ---------- */
 
   function fetchJson(path) {
@@ -122,11 +87,54 @@
     return fetchJson("data/" + key + ".json").then(function (d) {
       S.shardCache[key] = d;
       return d;
-    }).catch(function () { return []; });
+    }).catch(function () { return null; });
   }
 
-  function loadUserJson(name, fallback) {
-    return fetchJson("user/" + name + ".json").catch(function () { return fallback; });
+  // Reading the journal feed never depends on GitHub authentication. Only
+  // populate personal views after checking the saved token against the owner.
+  function loadPersonalData() {
+    if (!localStorage.getItem("gh_token")) return;
+    S.personal = "loading";
+    return fetch("https://api.github.com/user", { headers: ghHeaders(), cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("GitHub authentication failed");
+        return res.json();
+      }).then(function (account) {
+        if (account.id !== 203160330) throw new Error("Different account");
+        return Promise.all(["favorites", "highlights", "read"].map(function (name) {
+          return ghGetFile("user/" + name + ".json").then(function (file) {
+            var value = file && decodeFile(file);
+            if (!value || !Array.isArray(value.items) ||
+                (name === "favorites" && !Array.isArray(value.categories))) {
+              throw new Error("Personal data unavailable");
+            }
+            return value;
+          });
+        }));
+      }).then(function (data) {
+        S.favs = data[0];
+        S.highlights = data[1];
+        S.read = data[2];
+        S.personal = "ready";
+      }).catch(function () {
+        S.personal = "error";
+      }).then(function () {
+        if (S.route === "favs" && S.personal !== "ready") renderFavs();
+        if (S.route === "notes") renderNotes();
+        if (S.personal !== "ready") return;
+        refreshFavUi();
+        document.querySelectorAll(".entry").forEach(function (entry) {
+          updateReadButton(entry, isRead(entry.dataset.doi));
+        });
+        if (S.unreadOnly && S.route === "latest" && S.mode === "browse" && !S.semActive) renderLatest();
+        if (S.unreadOnly && S.route === "archive") renderArchive();
+      });
+  }
+
+  function personalMessage() {
+    if (S.personal === "loading") return "正在同步个人记录…";
+    if (S.personal === "error") return "个人记录同步失败，请检查网络或重新保存站主的 GitHub 令牌。";
+    return "个人记录仅在「期刊管理」中连接站主的 GitHub 账号后显示。";
   }
 
   /* ---------- GitHub write helpers (token in localStorage) ---------- */
@@ -138,12 +146,12 @@
     };
   }
   function requireToken() {
-    if (localStorage.getItem("gh_token")) return true;
-    toast("请先到「期刊管理」页保存 GitHub 令牌");
+    if (S.personal === "ready" && localStorage.getItem("gh_token")) return true;
+    toast(personalMessage());
     return false;
   }
   function ghGetFile(path) {
-    return fetch(API + encodeURI(path), { headers: ghHeaders() }).then(function (r) {
+    return fetch(API + encodeURI(path), { headers: ghHeaders(), cache: "no-store" }).then(function (r) {
       if (r.status === 404) return r.text().then(function () { return null; });
       if (!r.ok) throw new Error("读取失败 " + r.status);
       return r.json();
@@ -399,17 +407,23 @@
     S.mode = "browse";
     var container = $("latest-list");
     container.innerHTML = '<div class="loading">正在加载题录…</div>';
+    // Article dates are calendar dates. Use the reader's local day near midnight.
     var cutoff = new Date();
+    function calendarDay(d) {
+      return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
+        "-" + String(d.getDate()).padStart(2, "0");
+    }
+    var today = calendarDay(cutoff);
     cutoff.setDate(cutoff.getDate() - S.recentDays);
-    var cut = cutoff.toISOString().slice(0, 10);
-    var today = new Date().toISOString().slice(0, 10);
+    var cut = calendarDay(cutoff);
     var thisYear = new Date().getFullYear();
     var years = [];
     for (var y = thisYear; y >= +cut.slice(0, 4); y--) years.push(String(y));
-    var jobs = [];
+    var jobs = [], unavailable = 0;
     S.manifest.journals.forEach(function (j) {
       years.forEach(function (y) {
         if (j.years && j.years[y]) jobs.push(loadShard(j.slug, y).then(function (d) {
+          if (!d) { unavailable++; return []; }
           d.forEach(function (w) { w._slug = j.slug; });
           return d;
         }));
@@ -418,17 +432,23 @@
     var jmap = {};
     S.manifest.journals.forEach(function (j) { jmap[j.slug] = j.name; });
     Promise.all(jobs).then(function (sets) {
+      if (S.mode !== "browse" || S.semActive) return;
+      if (unavailable && unavailable === jobs.length) {
+        $("stats").textContent = "";
+        container.textContent = "题录加载失败，请检查网络后刷新页面。";
+        $("load-more").hidden = true;
+        return;
+      }
       var all = [];
       sets.forEach(function (d) {
         d.forEach(function (w) { if (w.d >= cut) all.push(w); });
       });
       all.sort(function (a, b) { return a.d < b.d ? 1 : -1; });
-      var shown = all.filter(passesFilters);
-      var nToday = all.filter(function (w) { return w.d === today; }).length;
-      $("stats").textContent = "近 " + S.recentDays + " 天共 " + shown.length +
-        " 条" + (nToday ? " · 今日新增 " + nToday + " 条" : "");
-      // 今日新增单独成区（可折叠，默认展开），其余按日期流排列
+      var shown = all.filter(function (w) { return passesFilters(w, true); });
       var todayItems = shown.filter(function (w) { return w.d === today; });
+      $("stats").textContent = "近 " + S.recentDays + " 天共 " + shown.length +
+        " 条" + (todayItems.length ? " · 今日发表 " + todayItems.length + " 条" : "") +
+        (unavailable ? " · 部分题录加载失败，请刷新重试" : "");
       var earlier = shown.filter(function (w) { return w.d !== today; });
       container.innerHTML = "";
       if (todayItems.length) {
@@ -436,7 +456,7 @@
         det.className = "today-block";
         det.open = true;
         var sum = document.createElement("summary");
-        sum.innerHTML = "今日新增 <span class=\"tb-n\">" + todayItems.length + "</span> 条";
+        sum.innerHTML = "今日发表 <span class=\"tb-n\">" + todayItems.length + "</span> 条";
         det.appendChild(sum);
         var inner = document.createElement("div");
         inner.className = "today-items";
@@ -509,6 +529,7 @@
     container.innerHTML = '<div class="loading">正在加载题录…</div>';
     var jmap = {}; jmap[slug] = $("arc-journal").selectedOptions[0].textContent;
     loadShard(slug, year).then(function (d) {
+      if (!d) { container.textContent = "该年度题录加载失败，请刷新重试。"; return; }
       d.forEach(function (w) { w._slug = slug; });
       // 回溯页是浏览视图：不受搜索词/时间段影响
       renderGrouped(d.filter(function (w) { return passesFilters(w, true); }), container, jmap);
@@ -561,6 +582,7 @@
   }
 
   function openFavPicker(btn) {
+    if (!requireToken()) return;
     var pk = $("fav-picker");
     var doi = btn.dataset.doi;
     if (isFaved(doi)) { removeFav(doi); return; }
@@ -602,8 +624,13 @@
   }
 
   function renderFavs() {
-    renderFavChips();
     var box = $("fav-list");
+    if (S.personal !== "ready") {
+      $("fav-chips").textContent = "";
+      box.textContent = personalMessage();
+      return;
+    }
+    renderFavChips();
     var items = S.favs.items.filter(function (x) { return !S.favCat || x.cat === S.favCat; });
     if (!items.length) {
       box.innerHTML = '<div class="empty">还没有收藏。浏览条目时点右侧的 ☆ 即可收藏。</div>';
@@ -724,19 +751,24 @@
 
   var readSaveTimer = null;
 
+  function updateReadButton(entry, on) {
+    entry.classList.toggle("is-read", on);
+    var b = entry.querySelector(".read-toggle");
+    if (b) {
+      b.classList.toggle("on", on);
+      b.textContent = on ? "已读" : "标为已读";
+      b.title = on ? "取消已读" : "标为已读";
+    }
+  }
+
   function setRead(doi, on) {
+    if (S.personal === "loading") { toast(personalMessage()); return; }
     var i = S.read.items.indexOf(doi);
     if (on && i < 0) S.read.items.push(doi);
     if (!on && i >= 0) S.read.items.splice(i, 1);
     // update every rendered copy of this entry
     document.querySelectorAll('.entry[data-doi="' + doi + '"]').forEach(function (entry) {
-      entry.classList.toggle("is-read", on);
-      var b = entry.querySelector(".read-toggle");
-      if (b) {
-        b.classList.toggle("on", on);
-        b.textContent = on ? "已读" : "标为已读";
-        b.title = on ? "取消已读" : "标为已读";
-      }
+      updateReadButton(entry, on);
     });
     if (readSaveTimer) clearTimeout(readSaveTimer);
     readSaveTimer = setTimeout(saveRead, 2000);
@@ -746,8 +778,8 @@
   }
 
   function saveRead() {
-    if (!localStorage.getItem("gh_token")) {
-      toast("已读标记仅本次有效：配置 GitHub 令牌后才能长期保存");
+    if (S.personal !== "ready" || !localStorage.getItem("gh_token")) {
+      toast("已读标记仅本次有效，连接 GitHub 后才能同步");
       return;
     }
     ghGetFile("user/read.json").then(function (f) {
@@ -805,6 +837,10 @@
 
   function renderNotes() {
     var box = $("notes-list");
+    if (S.personal !== "ready") {
+      box.textContent = personalMessage();
+      return;
+    }
     if (!S.highlights.items.length) {
       box.innerHTML = '<div class="empty">还没有划线笔记。在条目摘要里选中一段文字，点「保存划线」即可。</div>';
       return;
@@ -888,7 +924,7 @@
     tok.value = localStorage.getItem("gh_token") || "";
     $("save-token").onclick = function () {
       localStorage.setItem("gh_token", tok.value.trim());
-      toast("令牌已保存到本浏览器");
+      location.reload();
     };
 
     // translation settings
@@ -953,7 +989,7 @@
 
     $("commit-journals").onclick = function () {
       var st = $("commit-status");
-      if (!requireToken()) { st.textContent = "请先保存 GitHub 令牌"; return; }
+      if (!requireToken()) { st.textContent = personalMessage(); return; }
       st.textContent = "写入中…";
       ghGetFile("journals.json").then(function (f) {
         return ghPutRaw("journals.json", JSON.stringify({ journals: S.adminList }, null, 2),
@@ -963,23 +999,6 @@
       }).catch(function (e) {
         st.textContent = "保存失败：" + e.message + "（检查令牌权限）";
       });
-    };
-
-    $("change-pass").onclick = function () {
-      var np = $("new-pass").value;
-      var st = $("pass-status");
-      if (np.length < 6) { st.textContent = "口令至少 6 位"; return; }
-      if (!requireToken()) { st.textContent = "请先保存 GitHub 令牌"; return; }
-      sha256Hex(np).then(function (h) {
-        return ghGetFile("site-config.json").then(function (f) {
-          var cfg = JSON.parse(JSON.stringify(S.config));
-          cfg.password_sha256 = h;
-          return ghPutRaw("site-config.json", JSON.stringify(cfg, null, 2), f && f.sha, "config: rotate passphrase");
-        });
-      }).then(function () {
-        st.textContent = "已修改，下次进站生效。";
-        $("new-pass").value = "";
-      }).catch(function (e) { st.textContent = "修改失败：" + e.message; });
     };
   }
 
@@ -1189,7 +1208,7 @@
     if (!pairs.length) { toast("当前筛选范围内没有数据"); return; }
     var btn = $("kw-btn");
     btn.disabled = true;
-    var hits = [], scanned = 0;
+    var hits = [], scanned = 0, unavailable = 0;
     function finish() {
       hits.sort(function (a, b) { return a.d < b.d ? 1 : -1; });
       var jmap = {};
@@ -1206,14 +1225,16 @@
       });
       $("latest-list").innerHTML = html;
       S.mode = "search";
-      $("stats").textContent = "搜索模式 · 扫描 " + scanned + " 条 · 退出后返回浏览";
+      $("stats").textContent = "搜索模式 · 扫描 " + scanned + " 条" +
+        (unavailable ? " · 有 " + unavailable + " 份题录加载失败，请重新搜索" : " · 退出后返回浏览");
       translateTitles($("latest-list"));
       $("sem-exit").onclick = function () { renderLatest(); };
       btn.disabled = false;
-      toast("搜索完成");
+      toast(unavailable ? "搜索结果可能不完整" : "搜索完成");
     }
     return loadSearchPairs(pairs, function (p) {
       return loadShard(p[0], p[1]).then(function (d) {
+        if (!d) { unavailable++; return; }
         d.forEach(function (w) {
           w._slug = p[0];
           scanned++;
@@ -1282,7 +1303,7 @@
     if (!pairs.length) { toast("当前筛选范围内没有数据"); btn.disabled = false; return; }
     toast("正在理解查询语义…", true);
     return embQuery(q, cfg.key).then(function (qv) {
-      var dim = qv.length, scanned = 0, top = [];
+      var dim = qv.length, scanned = 0, top = [], unavailable = 0;
       var THRESH = 0.45, KEEP = 50;
       function consider(slug, year, shard) {
         var items = shard.items || {};
@@ -1307,7 +1328,7 @@
         top.forEach(function (r) { shardsNeeded[r.slug + "/" + r.year] = true; });
         return loadSearchPairs(Object.keys(shardsNeeded), function (k) {
           var p = k.split("/");
-          return loadShard(p[0], p[1]);
+          return loadShard(p[0], p[1]).then(function (d) { if (!d) unavailable++; });
         }).then(function () {
           var jmap = {};
           S.manifest.journals.forEach(function (j) { jmap[j.slug] = j.name; });
@@ -1330,23 +1351,27 @@
             ' 条 <button id="sem-exit">退出语义搜索</button></div>' + entries;
           $("latest-list").innerHTML = html;
           S.semActive = true;
-          $("stats").textContent = "语义搜索模式 · 退出后返回普通列表";
+          $("stats").textContent = unavailable
+            ? "有 " + unavailable + " 份索引或题录未加载，结果可能不完整，请稍后重试"
+            : "语义搜索模式 · 退出后返回普通列表";
           translateTitles($("latest-list"));
           $("sem-exit").onclick = function () { renderLatest(); };
           btn.disabled = false;
-          toast("语义搜索完成");
+          toast(unavailable ? "搜索结果可能不完整" : "语义搜索完成");
         });
       }
       return loadSearchPairs(pairs, function (p) {
         return fetchJson("data/emb/" + p[0] + "/" + p[1] + ".json")
           .then(function (shard) { consider(p[0], p[1], shard); })
-          .catch(function () { /* 该分片暂无向量，跳过 */ });
+          .catch(function () { unavailable++; });
       }, function (done, total) {
         if (done % 10 === 0) toast("加载向量分片 " + done + "/" + total + "…", true);
       }).then(finish);
     }).catch(function (e) {
       btn.disabled = false;
-      toast("语义搜索失败：" + e.message);
+      toast(e.message === "HTTP 401"
+        ? "语义搜索认证失败，请在「期刊管理」中更新硅基流动 Key"
+        : "语义搜索失败：" + e.message);
     });
   }
 
@@ -1469,9 +1494,9 @@
         S.jColor[j.slug] = PALETTE[i % PALETTE.length];
         S.jBySlug[j.slug] = j;
       });
-      $("site-title").textContent = S.config.title || "Daily Digest";
-      $("updated-line").textContent = "数据更新至 " + m.updated +
-        " · 收录 " + m.journals.length + " 种期刊";
+      $("updated-line").textContent = "题录采集于 " + m.updated +
+        " · 收录 " + m.journals.length + " 种期刊" +
+        (m.pending_vectors ? " · 全站 " + m.pending_vectors + " 篇待加入语义检索" : "");
       restoreFilter();
       renderChips();
       initArchive();
@@ -1504,26 +1529,11 @@
         S.unreadOnly = this.checked;
         renderLatest(); renderArchive();
       });
-      // load user data (public reads)
-      loadUserJson("favorites", S.favs).then(function (d) {
-        if (d && d.items) S.favs = d;
-        // favorites arrive async; re-render if the user landed on #favs directly
-        if (S.route === "favs") renderFavs();
-      });
-      loadUserJson("highlights", S.highlights).then(function (d) {
-        if (d && d.items) S.highlights = d;
-        // highlights arrive async; re-render if the user landed on #notes directly
-        if (S.route === "notes") renderNotes();
-      });
-      loadUserJson("read", S.read).then(function (d) {
-        if (d && d.items) S.read = d;
-        // read.json arrives async; re-apply the unread filter if it is on
-        if (S.unreadOnly) { renderLatest(); renderArchive(); }
-      });
+      loadPersonalData();
       window.addEventListener("hashchange", route);
       route();
     }).catch(function () {
-      $("updated-line").textContent = "数据尚未生成：后台首次抓取运行后即自动出现。";
+      $("updated-line").textContent = "题录加载失败，请检查网络后刷新页面。";
     });
   }
 
@@ -1533,10 +1543,8 @@
     });
   }
 
+  boot();
   fetchJson("site-config.json").then(function (cfg) {
-    S.config = cfg;
-    initGate();
-  }).catch(function () {
-    $("gate-err").textContent = "站点配置加载失败";
-  });
+    if (cfg && cfg.title) $("site-title").textContent = cfg.title;
+  }).catch(function () { /* The default title is already in the HTML. */ });
 })();

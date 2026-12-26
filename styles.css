@@ -26,42 +26,6 @@ body {
 .muted { color: var(--muted); font-size: 13px; }
 a { color: var(--accent); }
 
-/* ---------- gate ---------- */
-#gate {
-  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-  background:
-    radial-gradient(1200px 500px at 50% -10%, #fbf9f3 0%, var(--paper) 60%);
-}
-#gate[hidden] { display: none; }
-.gate-box {
-  width: 320px; text-align: center; background: var(--card);
-  border: 1px solid var(--line); border-radius: 14px; padding: 42px 36px 34px;
-  box-shadow: var(--shadow);
-}
-.gate-mark {
-  width: 44px; height: 44px; margin: 0 auto 16px; border-radius: 50%;
-  border: 1.5px solid var(--accent); color: var(--accent);
-  font-family: var(--serif); font-size: 22px; line-height: 42px;
-}
-.gate-title {
-  font-family: var(--serif); font-size: 17px; letter-spacing: .1em;
-  text-transform: uppercase; margin-bottom: 6px;
-}
-.gate-sub { font-size: 12px; color: var(--muted); margin-bottom: 24px; letter-spacing: .05em; }
-#gate input {
-  width: 100%; padding: 11px 14px; border: 1px solid var(--line); border-radius: 8px;
-  font-size: 15px; margin-bottom: 12px; background: var(--paper); text-align: center;
-  letter-spacing: .1em; outline: none; transition: border-color .15s;
-}
-#gate input:focus { border-color: var(--accent); background: #fff; }
-#gate button {
-  width: 100%; padding: 11px; background: var(--accent); color: #fff; border: 0;
-  border-radius: 8px; font-size: 14.5px; letter-spacing: .2em; cursor: pointer;
-  transition: background .15s;
-}
-#gate button:hover { background: #2a4d7d; }
-#gate-err { color: #a4362e; font-size: 12.5px; margin-top: 10px; min-height: 17px; }
-
 /* ---------- header ---------- */
 header {
   position: sticky; top: 0; z-index: 20;
