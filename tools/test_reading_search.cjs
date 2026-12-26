@@ -4,18 +4,19 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
+const OpenCC = require('../vendor/opencc-js/t2cn.js');
 const sourcePath = process.env.DIGEST_TEST_SOURCE || path.join(__dirname, '..', 'app.js');
 const source = fs.readFileSync(sourcePath, 'utf8');
 const marker = '  /* ---------- global event delegation ---------- */';
 assert.equal(source.split(marker).length, 2, 'Locate the application logic without booting the site');
 const instrumented = source.slice(0, source.indexOf(marker)) +
-  '\n globalThis.testApi = {S, translateTitles, renderArchive, renderBrowse, runKeywordSearch, runSemantic, translateEntry, loadPersonalData, saveRecords, requireSync, saveRead, renderFavs, renderNotes};\n})();';
+  '\n globalThis.testApi = {S, abstractParts, abstractHtml, entryHtml, translateTitles, renderArchive, renderBrowse, runKeywordSearch, runSemantic, translateEntry, loadPersonalData, saveRecords, requireSync, saveRead, renderFavs, renderNotes};\n})();';
 const pause = () => new Promise(resolve => setTimeout(resolve, 2));
 const response = (data, status = 200) => ({ok: status < 400, status, json: async () => data});
 
-function harness(handler = () => { throw new Error('Unexpected request'); }) {
+function harness(handler = () => { throw new Error('Unexpected request'); }, initial = []) {
   const nodes = new Map();
-  const storage = new Map();
+  const storage = new Map(initial);
   const entries = [];
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -29,6 +30,7 @@ function harness(handler = () => { throw new Error('Unexpected request'); }) {
   const pending = {data: 0, embeddings: 0};
   const peak = {data: 0, embeddings: 0};
   const context = vm.createContext({
+    OpenCC,
     document: {
       getElementById: node, createElement: () => ({}), addEventListener() {},
       querySelectorAll: () => entries
@@ -540,4 +542,94 @@ test('late archive translations populate the active list without duplicate reque
   await waitFor(() => entries[11].label.textContent === '译文');
   assert.equal(h.calls.length, 2);
   assert.equal(Object.keys(s.titleZh).length, 2);
+});
+
+test('embedded Traditional Chinese abstract is separate, simplified and does not change source metadata', () => {
+  const h = harness();
+  const source = 'A public employee speaks up. Chinese Abstract 公務人員舉報不法事件, 可能帶來風險。臺灣文官調查 (TGBS) 測量計劃行為理論 (TPB)。.';
+  const parts = h.api.abstractParts(source);
+  assert.equal(parts.source, 'A public employee speaks up.');
+  assert.equal(parts.zh, '公务人员举报不法事件，可能带来风险。台湾文官调查 (TGBS) 测量计划行为理论 (TPB)。');
+  const work = {doi:'10.test/bilingual',t:'Reporting',a:[],abs:source};
+  const html = h.api.entryHtml(work, 'Journal');
+  assert.match(html, /原附中文摘要（简体）/);
+  assert.match(html, /逐句翻译英文摘要/);
+  assert.doesNotMatch(html, /Chinese Abstract|公務|風險/);
+  assert.equal(work.abs, source);
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.api.S.read.items.length, 0);
+});
+
+test('only English is submitted, translated pairs use simplified characters, rerender restores cached HTML', async () => {
+  let request;
+  const h = harness((url,options) => {
+    request = JSON.parse(options.body);
+    return response({text:'EN: Reporting concerns.\nZH: 舉報違規行為與組織風險。'});
+  });
+  h.configureKey();
+  const entry = h.translationEntry();
+  const work = h.api.S.workIndex[entry.doi];
+  work.abs = 'Reporting concerns. Chinese Abstract 中文題錄包含額外資料。';
+  await h.api.translateEntry(entry.btn);
+  assert.match(request.text, /简体中文/);
+  assert.match(request.text, /Reporting concerns\.$/);
+  assert.equal(request.text.split('\n\n').at(-1), 'Reporting concerns.');
+  assert.match(entry.box.innerHTML, /举报违规行为与组织风险。/);
+  assert.match(entry.box.innerHTML, /Reporting concerns\./);
+  const html = entry.box.innerHTML;
+  entry.box.innerHTML = ''; entry.box.hidden = true;
+  h.api.translateEntry(entry.btn);
+  assert.equal(entry.box.innerHTML, html);
+  assert.equal(h.calls.length, 1);
+});
+
+test('unstructured abstract translation is simplified and safely displayed as plain text', async () => {
+  const h = harness(() => response({text:'臺灣的公務人員與治理 <test>'}));
+  h.configureKey();
+  const entry = h.translationEntry();
+  await h.api.translateEntry(entry.btn);
+  assert.equal(entry.box.textContent, '台湾的公务人员与治理 <test>');
+  entry.box.hidden = true;
+  h.api.translateEntry(entry.btn);
+  assert.match(entry.box.innerHTML, /&lt;test&gt;/);
+});
+
+test('new and cached title translations use simplified characters and preserve technical abbreviations', async () => {
+  const {h,list,entries,status} = titleFixture(() => response({text:'1. 組織內的舉報行為（TPB）'}),1);
+  h.api.translateTitles(list);
+  await waitFor(() => status.hidden);
+  assert.equal(entries[0].label.textContent,'组织内的举报行为（TPB）');
+  const old = harness(undefined, [['title_zh_terra_6_1_v1',JSON.stringify({'10.test/old':'臺灣公務人員的風險意識'})]]);
+  assert.equal(old.api.S.titleZh['10.test/old'], '台湾公务人员的风险意识');
+  assert.equal(old.calls.length, 0);
+});
+
+test('Chinese-only, multilingual and quoted Chinese text stay distinct', () => {
+  const {api} = harness();
+  const html = api.abstractHtml('摘要: 公務人員的組織認同與舉報意圖。');
+  assert.match(html, /公务人员的组织认同与举报意图。/);
+  assert.doesNotMatch(html, /tr-btn/);
+  const inline = api.abstractParts('The policy (健康扶貧政策) was introduced in 2020.');
+  assert.equal(inline.zh, '');
+  assert.match(inline.source, /健康扶贫政策/);
+  const zh = '公務員舉報違規行為可能面臨風險。'.repeat(4);
+  const p = api.abstractParts('Some English text. '+zh+'[Mandarin] 한국어');
+  assert.equal(p.source, 'Some English text.');
+  assert.equal(p.zh, '公务员举报违规行为可能面临风险。'.repeat(4));
+  assert.equal(p.tail, '한국어');
+  assert.equal(api.abstractParts('Some English text. '+zh+' (Chinese Translation Credit: Example) Otra versión.').tail,
+    '(Chinese Translation Credit: Example) Otra versión.');
+  assert.doesNotMatch(api.abstractHtml('English. Chinese Abstract 組織管理。<script>'), /<script>/);
+});
+
+test('simplified keyword finds Traditional Chinese source text', async () => {
+  const h = harness(url => response(data.get(url)));
+  const data = corpus(h, 1);
+  const row = data.get('data/test/'+new Date().getFullYear()+'.json')[0];
+  row.abs = 'Example. Chinese Abstract 公務人員的舉報意圖。';
+  h.api.S.query = '举报意图';
+  await h.api.runKeywordSearch();
+  assert.match(h.node('latest-list').innerHTML, /命中 1 条/);
+  assert.match(h.node('latest-list').innerHTML, /公务人员的举报意图/);
+  assert.match(row.abs, /舉報/);
 });

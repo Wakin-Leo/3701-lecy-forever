@@ -1,12 +1,13 @@
 /* Academic Daily Digest — minimal network-first Service Worker for PWA installability. */
 "use strict";
 
-var CACHE_NAME = "digest-shell-v8";
+var CACHE_NAME = "digest-shell-v9";
 var SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=20261226-5",
-  "./app.js?v=20261226-7",
+  "./styles.css?v=20261226-6",
+  "./vendor/opencc-js/t2cn.js?v=1.4.2",
+  "./app.js?v=20261226-8",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
@@ -28,7 +29,7 @@ self.addEventListener("activate", function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.map(function (k) {
-        return /^digest-shell-v[1234567]$/.test(k) ? caches.delete(k) : null;
+        return /^digest-shell-v[12345678]$/.test(k) ? caches.delete(k) : null;
       }));
     }).then(function () {
       return self.clients.claim();

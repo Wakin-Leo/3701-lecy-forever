@@ -109,7 +109,7 @@ def main():
             parts = path.replace("\\", "/").split("/")
             allowed = path in {
                 "index.html", "app.js", "styles.css", "journals.json", "site-config.json",
-                "manifest.webmanifest", "sw.js",
+                "manifest.webmanifest", "sw.js", "vendor/opencc-js/t2cn.js",
             } or (
                 path.startswith("data/") and target.is_relative_to(root / "data") and target.suffix == ".json"
             ) or (

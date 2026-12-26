@@ -209,20 +209,71 @@
     return S.read.items.indexOf(doi) >= 0;
   }
 
+  // Convert Chinese for display only. Keep original metadata for citations and sync.
+  var toSimplified;
+  function simplified(text) {
+    if (!text || !/[\u3400-\u9fff]/.test(text)) return text;
+    if (typeof OpenCC === "undefined") return text;
+    if (!toSimplified) toSimplified = OpenCC.Converter({ from: "tw", to: "cn" });
+    return toSimplified(text);
+  }
+
+  function chineseOnly(text) {
+    return /[\u3400-\u9fff]{3}/.test(text) && !/[a-z]{3,}\s+[a-z]{3,}|[\u3040-\u30ff\uac00-\ud7af]/i.test(text);
+  }
+
+  function abstractParts(text) {
+    if (!/[\u3400-\u9fff]/.test(text)) return { source: text, zh: "" };
+    // Require an explicit heading or a substantial Chinese block after a complete
+    // English sentence. A quoted Chinese term in an English sentence is not a split.
+    var marker = /(?:^|\s)(?:Chinese\s+Abstract|Abstract\s+in\s+Chinese|中文摘要|摘要)\s*[:：]?\s*(?=[《「“\u3400-\u9fff])/i.exec(text);
+    var start = marker ? marker.index + marker[0].length : 0;
+    if (!marker) {
+      var boundary = /[.!?]\s+(?=[《「“]?[\u3400-\u9fff]{2})/.exec(text);
+      if (boundary && (text.slice(boundary.index).match(/[\u3400-\u9fff]/g) || []).length >= 40) {
+        start = boundary.index + boundary[0].length;
+      } else if (!chineseOnly(text)) {
+        return { source: /[\u3040-\u30ff]/.test(text) ? text : simplified(text), zh: "" };
+      }
+    }
+    var source = text.slice(0, marker ? marker.index : start).trim();
+    var zh = text.slice(start).trim().replace(/。[.]$/, "。");
+    // Keep any additional language version in the source display.
+    var extra = /\[(?:Chinese|Mandarin)\]\s*|(?=\(Chinese Translation Credit:)|\s+(?=[¿¡]?[A-ZÀ-Ý][^。\u3400-\u9fff]{120,}$)/i.exec(zh);
+    var tail = extra ? zh.slice(extra.index + extra[0].length) : "";
+    if (extra) zh = zh.slice(0, extra.index).trim();
+    zh = simplified(zh).replace(/([\u3400-\u9fff]),\s*(?=[\u3400-\u9fff])/g, "$1，");
+    return { source: source, zh: zh, tail: tail };
+  }
+
+  function translationLabel(parts) {
+    return parts.zh ? "逐句翻译英文摘要" : "翻译摘要";
+  }
+
+  function abstractHtml(text) {
+    var parts = abstractParts(text);
+    return '<details class="abs"><summary>摘要</summary>' +
+      (parts.source ? "<p>" + esc(parts.source) + "</p>" : "") +
+      (parts.zh ? '<div class="abs-source-zh" lang="zh-Hans"><strong>原附中文摘要（简体）</strong><p>' +
+        esc(parts.zh) + "</p></div>" : "") +
+      (parts.tail ? "<p>" + esc(parts.tail) + "</p>" : "") +
+      (parts.source ? '<div class="abs-zh" lang="zh-Hans" hidden></div><button class="tr-btn">' +
+        translationLabel(parts) + "</button>" : "") + "</details>";
+  }
+
   function entryHtml(w, journalName) {
     var doiUrl = "https://doi.org/" + w.doi;
     var color = S.jColor[w._slug] || "var(--line)";
     var oaCls = w.oa === "closed" ? "oa-badge closed" : "oa-badge";
     var abs = w.abs
-      ? '<details class="abs"><summary>摘要</summary><p>' + esc(w.abs) + "</p>" +
-        '<div class="abs-zh" hidden></div><button class="tr-btn">翻译摘要</button></details>'
+      ? abstractHtml(w.abs)
       : (w.oa ? '<div class="kws"><span class="kw">摘要缺失</span></div>' : "");
     var star = isFaved(w.doi) ? "★" : "☆";
     var read = isRead(w.doi);
     return '<div class="entry' + (read ? " is-read" : "") + '" style="--jc:' + color + '" data-doi="' + esc(w.doi) + '">' +
       '<button class="read-toggle' + (read ? " on" : "") + '" data-doi="' + esc(w.doi) +
       '" title="' + (read ? "取消已读" : "标为已读") + '">' + (read ? "已读" : "标为已读") + "</button>" +
-      '<div class="entry-title">' + esc(w.t || '来源未提供标题') + '</div><div class="title-zh" hidden></div>' +
+      '<div class="entry-title">' + esc(chineseOnly(w.t) ? simplified(w.t) : w.t || '来源未提供标题') + '</div><div class="title-zh" lang="zh-Hans" hidden></div>' +
       '<div class="entry-meta"><span class="jtag"><span class="dot"></span>' + esc(journalName) + "</span>" +
       (w._showDate ? '<span class="entry-date">' + esc(w.d) + "</span>" : "") +
       (w._score != null ? '<span class="sem-score">相关度 ' + w._score.toFixed(2) + "</span>" : "") +
@@ -278,7 +329,8 @@
         hay = (w.t + " " + (w.abs || "") + " " + (w.k || []).join(" ") +
                " " + jname + " " + flabel).toLowerCase();
       }
-      if (hay.indexOf(S.query) < 0) return false;
+      if (hay.indexOf(S.query) < 0 && (!/[\u3400-\u9fff]/.test(S.query) ||
+          simplified(hay).indexOf(simplified(S.query)) < 0)) return false;
     }
     return true;
   }
@@ -1162,6 +1214,7 @@
     S.titleZh = JSON.parse(localStorage.getItem(TITLE_ZH_KEY) || "{}") || {};
     Object.keys(S.titleZh).forEach(function (doi) {
       if (!/[\u3400-\u9fff]/.test(S.titleZh[doi])) delete S.titleZh[doi];
+      else S.titleZh[doi] = simplified(S.titleZh[doi]);
     });
   }
   catch (e) { S.titleZh = {}; }
@@ -1227,6 +1280,7 @@
     var entries = [];
     container.querySelectorAll(".entry").forEach(function (entry) {
       var doi = entry.dataset.doi;
+      if (S.workIndex[doi] && chineseOnly(S.workIndex[doi].t)) return;
       if (S.titleZh[doi]) fillTitleZh(entry, S.titleZh[doi]);
       else if (S.workIndex[doi] && S.workIndex[doi].t) entries.push(entry);
     });
@@ -1291,7 +1345,7 @@
       // Positional fallback is safe only for complete, entirely unnumbered output.
       var zh = byNumber.size ? byNumber.get(i + 1) : (lines.length === batch.length && lines[i].trim());
       if (!zh || !/[\u3400-\u9fff]/.test(zh)) return;
-      S.titleZh[b.doi] = zh;
+      S.titleZh[b.doi] = simplified(zh);
     });
     persistTitleZh();
   }
@@ -1367,54 +1421,61 @@
       var mZh = line.match(/^\s*ZH\s*[:：]\s*(.+)$/i);
       if (mEn) { en = mEn[1].trim().replace(/^(abstract)\s*[:：]\s*/i, ""); }
       else if (mZh && en) {
-        pairs.push({ en: en, zh: mZh[1].trim().replace(/^摘要\s*[:：]\s*/, "") });
+        pairs.push({ en: en, zh: simplified(mZh[1].trim().replace(/^摘要\s*[:：]\s*/, "")) });
         en = null;
       }
     });
     return pairs;
   }
 
+  var abstractTranslations = new WeakMap();
   function translateEntry(btn) {
     var entry = btn.closest(".entry");
     var box = entry.querySelector(".abs-zh");
     var w = S.workIndex[entry.dataset.doi];
     if (!w) return;
-    if (w._zh) {
+    var parts = abstractParts(w.abs || "");
+    if (!parts.source) return;
+    var cached = abstractTranslations.get(w);
+    if (cached) {
+      if (box.hidden) box.innerHTML = cached;
       box.hidden = !box.hidden;
-      btn.textContent = box.hidden ? "翻译摘要" : "收起译文";
+      btn.textContent = box.hidden ? translationLabel(parts) : "收起译文";
       if (!box.hidden && !isRead(entry.dataset.doi)) setRead(entry.dataset.doi, true);
       return;
     }
     if (!S.aiReady) {
       btn.textContent = AI_OFFLINE;
-      setTimeout(function () { btn.textContent = "翻译摘要"; }, 2500);
+      setTimeout(function () { btn.textContent = translationLabel(parts); }, 2500);
       return;
     }
     btn.disabled = true;
     btn.textContent = "翻译中…";
-    var prompt = "把下面的英文论文摘要逐句翻译。要求：\n" +
+    var prompt = "把下面的英文论文摘要逐句翻译成简体中文。所有中文译文只使用简体字。要求：\n" +
       "1. 按原文句子顺序，先输出英文原句（保持原文不变），再输出它的中文翻译；\n" +
       "2. 输出格式严格为每句两行：第一行以「EN: 」开头，第二行以「ZH: 」开头；\n" +
       "3. 中文保持学术语气、术语准确；每句中文里最多挑选 2 个专业术语，在译文中以「中文（English）」的形式括注英文原词——括注必须紧跟在对应中文术语之后，不要放到句末；示例：「街头官僚（street-level bureaucrats）拥有自由裁量权」是正确的，「街头官僚拥有自由裁量权（street-level bureaucrats）」是错误的；若译文直接保留了英文原词（如 EFL），则无需再括注；每句绝不超过 2 个括注，宁可不注也不要超过，不要额外列术语表；\n" +
       "4. 不要翻译标题，不要在译文中重复「Abstract/摘要」字样，不要输出任何解释或其他内容。\n\n" +
-      (w.abs || "");
+      parts.source;
     return trChat(prompt, "abstract").then(function (text) {
       var pairs = parseInterleaved(text);
       if (pairs.length) {
-        w._zh = pairs.map(function (pr) {
-          return '<div class="iz-en">' + esc(pr.en) + '</div><div class="iz-zh">' + esc(pr.zh) + "</div>";
+        var html = pairs.map(function (pr) {
+          return '<div class="iz-en" lang="en">' + esc(pr.en) + '</div><div class="iz-zh">' + esc(pr.zh) + "</div>";
         }).join("");
-        box.innerHTML = w._zh;
+        abstractTranslations.set(w, html);
+        box.innerHTML = html;
       } else {
-        w._zh = esc(text);
-        box.textContent = text;
+        var plain = simplified(text);
+        abstractTranslations.set(w, esc(plain));
+        box.textContent = plain;
       }
       box.hidden = false;
       btn.textContent = "收起译文";
       if (!isRead(entry.dataset.doi)) setRead(entry.dataset.doi, true);
     }).catch(function (e) {
       btn.textContent = "翻译失败：" + e.message;
-      setTimeout(function () { btn.textContent = "翻译摘要"; }, 3000);
+      setTimeout(function () { btn.textContent = translationLabel(parts); }, 3000);
     }).then(function () {
       btn.disabled = false;
     });
