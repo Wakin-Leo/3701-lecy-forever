@@ -10,6 +10,8 @@ import re
 import sys
 import subprocess
 import socket
+import ssl
+import traceback
 import threading
 import time
 from functools import lru_cache
@@ -85,6 +87,22 @@ def token_cost(model, usage):
     return (units * price_in + usage.get("completion_tokens", 0) * price_out) / 1_000_000
 
 
+def before_send(reason):
+    if isinstance(reason, (socket.gaierror, ConnectionRefusedError)):
+        return True
+    # Only release a TLS hold if the failure occurred during the initial handshake.
+    return isinstance(reason, ssl.SSLError) and any(
+        frame.name == "do_handshake" for frame in traceback.extract_tb(reason.__traceback__))
+
+
+def retry_interval(error, failures):
+    if isinstance(error, urllib.error.HTTPError) and error.code not in (500, 502, 503, 504):
+        return 600
+    if isinstance(error, (urllib.error.URLError, ConnectionError, TimeoutError)):
+        return min(600, 15 * 2 ** min(failures, 6))
+    return 600
+
+
 def request_model(route, body, auto=False):
     price_in, price_out = RATES[body["model"]]
     # Bound input by bytes plus formatting and allow for default cache writes.
@@ -105,7 +123,7 @@ def request_model(route, body, auto=False):
     except urllib.error.URLError as exc:
         # No request was sent if DNS or the connection itself failed. Timeouts
         # with uncertain billing keep the hold until the daily reset.
-        if isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
+        if before_send(exc.reason):
             account(0, auto, day, settle=-upper)
         raise
     account(token_cost(body["model"], result["usage"]), auto, day, settle=-upper)
@@ -262,8 +280,10 @@ def refresh():
 
 
 def pretranslate():
+    delay, errors = 600, 0
     while True:
-        WAKE.wait(600)
+        WAKE.wait(delay)
+        delay = 600
         WAKE.clear()
         if not KEY or not ARTICLES:
             continue
@@ -273,6 +293,7 @@ def pretranslate():
             catch_up = spent < background.TARGET
             goal = background.TARGET if catch_up else background.EXTRA
             STATE.pop("translation_error", None)
+            STATE.pop("retry_seconds", None)
             STATE.update(queue="active")
             failures = 0
             if spent < goal:
@@ -280,6 +301,7 @@ def pretranslate():
                     if day != datetime.date.today() or account(0, True) >= goal or WAKE.is_set():
                         break
                     output = background.translate(kind, prompt, generate, auto=True)
+                    errors = 0
                     failures = 0 if output else failures + 1
                     if failures >= 3:
                         raise ValueError("Check translations")
@@ -288,7 +310,9 @@ def pretranslate():
         except OverflowError:
             STATE.update(queue="local_limit")
         except Exception as exc:
-            STATE.update(queue="paused", translation_error=type(exc).__name__)
+            delay = retry_interval(exc, errors)
+            errors += 1
+            STATE.update(queue="paused", translation_error=type(exc).__name__, retry_seconds=delay)
 
 
 def progress():

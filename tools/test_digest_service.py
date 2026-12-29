@@ -117,6 +117,19 @@ class Preparation(unittest.TestCase):
             "prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 20},
             "completion_tokens": 200}), .001067)
 
+    def test_outage_recovery_and_hold(self):
+        unavailable = ai.urllib.error.URLError(ConnectionRefusedError())
+        self.assertEqual([ai.retry_interval(unavailable, i) for i in (0, 1, 2, 15)], [15, 30, 60, 600])
+        denied = ai.urllib.error.HTTPError("https://example.invalid/", 401, "", {}, None)
+        self.assertEqual(ai.retry_interval(denied, 0), 600)
+        self.assertFalse(ai.before_send(TimeoutError()))
+        with patch.object(ai, "KEY", "test"), patch.object(ai.urllib.request, "build_opener") as opener:
+            opener.return_value.open.side_effect = unavailable
+            with self.assertRaises(ai.urllib.error.URLError):
+                ai.request_model("chat/completions", {"model":ai.TRANSLATION_MODEL}, True)
+            self.assertEqual(ai.account(0, True), 0)
+            self.assertAlmostEqual(ai.account(bg.CAP, True), bg.CAP)
+
     def test_titles_reused_at_different_positions(self):
         send = Mock(side_effect=["1. 标题一\n2. 标题二", "1. 标题三"])
         bg.translate("titles", "prompt\n\n1. One\n2. Two", send, True)
