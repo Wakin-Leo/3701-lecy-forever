@@ -83,6 +83,13 @@ class IndexRecovery(unittest.TestCase):
             result, failed = crossref.collect(js, day, day)
         self.assertEqual((failed, len(result["a"])), (1, 1))
 
+    def test_crossref_retries_incomplete_page(self):
+        self.service.side_effect = [
+            io.BytesIO(json.dumps({"message": {"total-results": 1, "items": rows}}).encode())
+            for rows in ([], [{"DOI": "10.1234/test"}])]
+        self.assertEqual(list(crossref.pages("issn:1234-5678")), [{"DOI": "10.1234/test"}])
+        self.assertEqual(self.service.call_count, 2)
+
     def test_history_preserves_the_partial_last_day(self):
         rows = [{"publication_date": d} for d in ("2026-06-02", "2026-06-01", "2026-06-01")]
         with patch.object(fetch, "works_page", return_value=(rows, 4)):

@@ -1,5 +1,9 @@
 """Offline checks. No real GitHub writes, credentials or model calls."""
 import tempfile
+import json
+from datetime import date
+from unittest.mock import Mock
+import digest_background as bg
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -80,6 +84,80 @@ class Models(unittest.TestCase):
             self.assertEqual(ai.expand_terms("relational accountability"),"relational accountability")
             self.assertEqual(ai.expand_terms("关系性问责"),"relational accountability")
         ai.query_vector.cache_clear()
+
+
+class Preparation(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.root = root
+        settings = patch.multiple(bg, DB=root / "db", ROOT=root, CACHE=root / "cache")
+        settings.start()
+        self.addCleanup(settings.stop)
+        cost = patch.object(ai, "COSTS", root / "cost.json")
+        cost.start()
+        self.addCleanup(cost.stop)
+
+    def test_budget_separates_holds_background_and_foreground(self):
+        ai.account(0, True, settle=.04)
+        self.assertEqual(ai.account(0, True), 0)
+        ai.account(.003, True, settle=-.04)
+        self.assertEqual(ai.account(0), .003)
+        self.assertEqual(ai.account(0, True), .003)
+        ai.account(.8, True)
+        with self.assertRaises(OverflowError):
+            ai.account(.10, True)
+        ai.account(.69)
+        with self.assertRaises(OverflowError):
+            ai.account(0, True, settle=.01)
+        self.assertEqual(ai.account(0), 1.493)
+        self.assertEqual(ai.account(0, True), .803)
+        self.assertAlmostEqual(ai.token_cost(ai.TRANSLATION_MODEL, {"prompt_tokens": 100,
+            "prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 20},
+            "completion_tokens": 200}), .001067)
+
+    def test_titles_reused_at_different_positions(self):
+        send = Mock(side_effect=["1. 标题一\n2. 标题二", "1. 标题三"])
+        bg.translate("titles", "prompt\n\n1. One\n2. Two", send, True)
+        self.assertEqual(bg.translate("titles", "ui\n\n1. Two\n2. Three\n3. One", send),
+                         "1. 标题二\n2. 标题三\n3. 标题一")
+        self.assertEqual(send.call_args.args, ("titles", "ui\n\n1. Three", False))
+        self.assertEqual(bg.translate("titles", "ui\n\n1. Three", send), "1. 标题三")
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(bg.counts(), {"titles": 2})
+
+    def test_no_partial_or_duplicate_abstract(self):
+        source = "One. Two."
+        full = "EN: One.\nZH: 一。\nEN: Two.\nZH: 二。"
+        send = Mock(side_effect=[full.split("\nEN:")[0], full])
+        self.assertFalse(bg.translate("abstract", "q\n\n" + source, send, True))
+        self.assertEqual(bg.translate("abstract", "q\n\n" + source, send), full)
+        self.assertEqual(bg.translate("abstract", "ui\n\nOne.   Two.", send), full)
+        self.assertEqual(send.call_count, 2)
+
+    def test_newest_first_skips_known_and_mixed_text(self):
+        path = self.root / f"{date.today().year}.json"
+        path.write_text(json.dumps([{"d":date.today().isoformat(), "t":"Paper title",
+                                      "abs":"Article. Chinese Abstract 已有摘要"}]), encoding="utf-8")
+        jobs = list(bg.pending([path]))
+        self.assertEqual(len(jobs), 1)
+        bg.translate(*jobs[0], Mock(return_value="1. 文章标题"), True)
+        self.assertFalse(list(bg.pending([path])))
+
+    def test_preload_only_changed_shards_and_check_hash(self):
+        payload = b'[]'
+        stamp = bg.digest(payload)
+        with patch.object(bg, "download", return_value=payload) as read:
+            first = bg.current_file("j/2026.json", stamp)
+            self.assertEqual(first.read_bytes(), payload)
+            self.assertEqual(bg.current_file("j/2026.json", stamp), first)
+            self.assertEqual(read.call_count, 1)
+            with self.assertRaises(ValueError):
+                bg.current_file("../private/2026.json", stamp)
+            with self.assertRaises(ValueError):
+                bg.current_file("j/2026.json", "0"*20)
+            self.assertEqual(first.read_bytes(), payload)
 
 
 if __name__ == "__main__":

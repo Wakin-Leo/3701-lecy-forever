@@ -65,6 +65,9 @@ def pages(filters):
             try:
                 with urllib.request.urlopen(request, timeout=30) as response:
                     message = json.load(response)["message"]
+                rows = message["items"]
+                if len(rows) < min(500, message["total-results"] - offset):
+                    raise ValueError("Incomplete Crossref page")
                 break
             except urllib.error.HTTPError as exc:
                 if exc.code not in (429, 500, 502, 503, 504) or attempt == 2:
@@ -74,9 +77,6 @@ def pages(filters):
             except (OSError, http.client.HTTPException, ValueError):
                 if attempt == 2:
                     raise
-        rows = message["items"]
-        if len(rows) < min(500, message["total-results"] - offset):
-            raise ValueError("Incomplete Crossref page")
         yield from rows
         offset += len(rows)
         if offset >= message["total-results"]:
