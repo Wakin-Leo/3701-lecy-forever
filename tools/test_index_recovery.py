@@ -91,6 +91,24 @@ class IndexRecovery(unittest.TestCase):
         self.assertEqual(list(crossref.pages("issn:1234-5678")), [{"DOI": "10.1234/test"}])
         self.assertEqual(self.service.call_count, 2)
 
+    def test_full_audit_writes_progress_metadata_and_index(self):
+        j = dict(self.journals[0], issns=["1234-5678"])
+        fetch.save_json(str(self.data.parent / "journals.json"), {"journals":[j]})
+        row = {"DOI": "10.1234/paper", "title": ["A research paper"], "ISSN": ["1234-5678"],
+               "type": "journal-article", "author": [{"family": "Chen"}], "abstract": "Example " * 30,
+               "published-online": {"date-parts": [[2005, 5, 12]]}}
+        self.service.side_effect = [batch(32), batch(3)]
+        with patch.object(history, "openalex_ids", return_value=set()), patch.object(
+                history, "crossref_rows", return_value=[row, dict(row, DOI="10.1234/alias")]):
+            history.main()
+            history.main()
+        progress = fetch.load_json(self.data / "state.json", {})["history_audit"]
+        self.assertEqual(progress["completed"]["a"]["new_cr"], 1)
+        self.assertEqual(len(fetch.load_json(self.data / "history-review.json", {})["a"]), 1)
+        self.assertEqual(self.manifest()["pending_vectors"], 0)
+        self.assertEqual(self.manifest()["journals"][0]["years"]["2005"], 1)
+        self.assertEqual(self.service.call_count, 2)
+
     def test_audit_holds_alternate_doi_and_preserves_prior_metadata(self):
         day = fetch.date(2026, 9, 29)
         row = {"DOI": "10.1234/paper", "title": ["A research paper"], "ISSN": ["1234-5678"],

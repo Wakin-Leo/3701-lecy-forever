@@ -204,8 +204,8 @@ def main():
     reviews = fetch.load_json(review_path, {})
     budget = int(os.environ.get("AUDIT_JOURNALS", "4"))
     summaries = audit(journals, state, reviews, budget, date.today())
-    fetch.save_json(review_path, reviews)
-    fetch.save_json(state_path, state)
+    fetch.save_json(str(review_path), reviews)
+    fetch.save_json(str(state_path), state)
     if any(c["new"] or c["updated"] for _, c in summaries):
         try:
             fetch.embed_all_pending(journals)
