@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fetch
+import crossref_source as crossref
 
 
 def rejected():
@@ -45,6 +46,42 @@ class IndexRecovery(unittest.TestCase):
 
     def manifest(self):
         return json.loads((self.data / "index.json").read_text(encoding="utf-8"))
+
+    def test_supplement_match_and_title_reindex(self):
+        old = {"doi": "10.1234/AbC", "t": "Existing", "abs": "", "d": "2025-12-01"}
+        fetch.upsert_works("a", [old])
+        shard = fetch.embedding_shard("a", "2025")
+        shard["items"][old["doi"]] = "original"
+        fetch.save_json(fetch.emb_path("a", "2025"), shard)
+        update = dict(old, doi="10.1234/abc", t="New", d="2026-01-02", abs="Summary", source="crossref")
+        lookup = fetch.doi_locations(self.journals)
+        fetch.upsert_works("b", [update], lookup)
+        fetch.upsert_works("a", [update], lookup)
+        self.assertEqual(len(lookup), 71)
+        self.assertEqual(fetch.load_json(self.data / "a/2025.json", []), [dict(old, abs="Summary")])
+        self.assertEqual(fetch.embedding_shard("a", "2025")["items"][old["doi"]], "original")
+        del update["source"]
+        fetch.upsert_works("a", [dict(update, abs="")], lookup)
+        self.assertEqual(fetch.load_json(self.data / "a/2025.json", []), [dict(old, abs="Summary", t="New")])
+        self.assertFalse(fetch.embedding_shard("a", "2025")["items"])
+
+    def test_crossref_dates_markup_and_duplicate_windows(self):
+        day = fetch.date(2026, 12, 25)
+        row = {"DOI": "10.1234/ABC", "title": ["Test <i>research</i>"], "ISSN": ["1234-5678"],
+               "type": "journal-article", "author": [{"family": "Chen"}],
+               "abstract": "<jats:title>Abstract</jats:title><jats:p>A &amp; B.</jats:p>",
+               "published-online": {"date-parts": [[2026, 12, 25]]}}
+        js = [{"issns": row["ISSN"], "slug": "a"}]
+        with patch.object(crossref, "pages", return_value=[row, dict(row, DOI="10.1234/DEF",
+                                               title=["Book review: Interesting"])]):
+            result, failed = crossref.collect(js, day, day)
+        self.assertEqual((failed, len(result["a"])), (0, 1))
+        self.assertEqual(result["a"][0]["abs"], "A & B.")
+        self.assertIsNone(crossref.normalize(dict(row, **{"published-online": {"date-parts": [[2026, 12]]}}),
+                                             day, day))
+        with patch.object(crossref, "pages", side_effect=[OSError(), [row]]):
+            result, failed = crossref.collect(js, day, day)
+        self.assertEqual((failed, len(result["a"])), (1, 1))
 
     def test_history_preserves_the_partial_last_day(self):
         rows = [{"publication_date": d} for d in ("2026-06-02", "2026-06-01", "2026-06-01")]

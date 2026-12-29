@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fetch journal article metadata from OpenAlex into per-year JSON shards.
+Fetch journal article metadata from OpenAlex and Crossref into per-year JSON shards.
 
 Usage:
   python fetch.py recent    # fetch works published in the last RECENT_DAYS days
@@ -26,12 +26,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, timedelta
+from pathlib import Path
+
+import crossref_source
 
 BASE = "https://api.openalex.org/works"
 MAILTO = "wakin-leo@users.noreply.github.com"  # OpenAlex polite pool
 UNPAYWALL = "https://api.unpaywall.org/v2/"
 UNPAYWALL_EMAIL = "zhan_leo@163.com"  # Unpaywall requires a contact email
-RECENT_DAYS = 10  # overlap window so late updates to recent records get merged
+RECENT_DAYS = 90  # overlap window so late updates to recent records get merged
 # schema v2 (2026-09-18): records include best_oa_location.pdf_url as "pdf"
 # schema v3 (2026-09-18): pdf now also tries every OpenAlex location, then
 #                         Unpaywall as a fallback for non-closed works
@@ -261,26 +264,61 @@ def save_json(path, obj):
     os.replace(tmp, path)
 
 
-def upsert_works(slug, works):
-    """Merge normalized works into per-year shards. Returns count merged."""
+def doi_locations(journals):
+    return {w["doi"].casefold(): (j["slug"], path.stem)
+            for j in journals for path in Path(DATA, j["slug"]).glob("[0-9][0-9][0-9][0-9].json")
+            for w in load_json(path, []) if w.get("doi")}
+
+
+def upsert_works(slug, works, locations=None, stats=None):
+    """Keep DOI spelling and original shard stable for notes, URLs and vectors."""
+    if locations is None:
+        locations = doi_locations([{"slug": slug}])
     by_year = {}
     for w in works:
-        if not w["d"] or not w["doi"]:
+        if not w.get("d") or not w.get("doi"):
             continue
-        by_year.setdefault(w["d"][:4], []).append(w)
+        owner, year = locations.setdefault(w["doi"].casefold(), (slug, w["d"][:4]))
+        if owner == slug:
+            by_year.setdefault(year, []).append(w)
     n = 0
     for year, items in by_year.items():
         path = os.path.join(DATA, slug, f"{year}.json")
         shard = load_json(path, [])
-        idx = {x["doi"]: i for i, x in enumerate(shard)}
+        idx = {x["doi"].casefold(): x for x in shard}
+        changed, stale = False, set()
         for w in items:
-            if w["doi"] in idx:
-                shard[idx[w["doi"]]] = w
-            else:
-                shard.append(w)
+            key = w["doi"].casefold()
             n += 1
-        shard.sort(key=lambda x: x["d"], reverse=True)
-        save_json(path, shard)
+            if key not in idx:
+                shard.append(w)
+                idx[key] = w
+                changed = True
+                if stats is not None:
+                    stats["new"] += 1
+                continue
+            old = idx[key]
+            supplement = w.get("source") == "crossref"
+            updates = {k: v for k, v in w.items()
+                       if v and k not in ("doi", "d", "source") and v != old.get(k)
+                       and (not supplement or not old.get(k))}
+            if updates:
+                if stats is not None:
+                    stats["updated"] += 1
+                    stats["abs_filled"] += int("abs" in updates and not old.get("abs"))
+                if "t" in updates:
+                    stale.add(old["doi"])
+                old.update(updates)
+                changed = True
+        if stale:
+            vectors = embedding_shard(slug, year)
+            if stale.intersection(vectors["items"]):
+                for doi in stale:
+                    vectors["items"].pop(doi, None)
+                save_json(emb_path(slug, year), vectors)
+        if changed:
+            shard.sort(key=lambda x: x["d"], reverse=True)
+            save_json(path, shard)
     return n
 
 
@@ -489,7 +527,10 @@ def embed_all_pending(journals):
 
 
 def index_stamp(slug, year):
-    path = emb_path(slug, year)
+    return file_stamp(emb_path(slug, year))
+
+
+def file_stamp(path):
     if not os.path.isfile(path):
         return ""
     with open(path, "rb") as fh:
@@ -522,6 +563,7 @@ def rebuild_manifest(journals):
                 break
         entry["years"] = dict(sorted(years.items(), reverse=True))
         entry["vectors"] = {year: index_stamp(j["slug"], year) for year in entry["years"]}
+        entry["articles"] = {year: file_stamp(os.path.join(jdir, year + ".json")) for year in entry["years"]}
         manifest["journals"].append(entry)
     save_json(os.path.join(DATA, "index.json"), manifest)
     return manifest["pending_vectors"]
@@ -535,19 +577,44 @@ def main():
     state = load_json(os.path.join(DATA, "state.json"), {"backfill_done": {}})
 
     until = state.setdefault("backfill_until", {})
+    locations = doi_locations(journals)
+    oa = dict(new=0, updated=0, abs_filled=0, failures=0)
+    cr = dict(new=0, updated=0, abs_filled=0)
+    today = date.today()
     for j in journals:
         slug = j["slug"]
         new = not state["backfill_done"].get(slug) and slug not in until
         if (new and mode == "recent") or (not new and mode == "backfill"):
             continue
-        start = date.today() - timedelta(days=INITIAL_DAYS if new else RECENT_DAYS)
-        print(f"[recent] {j['name']} (since {start}) ...", flush=True)
-        works = [normalize(w) for w in fetch_works(j["issns"], from_date=start.isoformat())]
-        enrich_pdfs(works)
-        n = upsert_works(slug, works)
+        start = today - timedelta(days=INITIAL_DAYS if new else RECENT_DAYS)
+        print(f"[recent] {slug} (since {start}) ...", flush=True)
+        try:
+            works = [normalize(w) for w in fetch_works(j["issns"], from_date=start.isoformat(),
+                                                       to_date=today.isoformat())]
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+            oa["failures"] += 1
+            print(f"::warning::OpenAlex {slug} deferred ({type(exc).__name__}).")
+            continue
+        cutoff = (today - timedelta(days=10)).isoformat()
+        enrich_pdfs([w for w in works if w["d"] >= cutoff or w["doi"].casefold() not in locations])
+        n = upsert_works(slug, works, locations, oa)
         if new:
             until[slug] = (start - timedelta(days=1)).isoformat()
         print(f"  -> {n} records merged")
+
+    if mode in ("recent", "all"):
+        print(f"[OpenAlex] {oa}", flush=True)
+        additions, cr["failures"] = crossref_source.collect(journals, today - timedelta(days=RECENT_DAYS), today)
+        for slug, rows in additions.items():
+            upsert_works(slug, rows, locations, cr)
+        print(f"[Crossref] {cr}", flush=True)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write("Source | New DOIs | Updated | Empty abstracts filled | Failed queries\n"
+                              "---|---:|---:|---:|---:\n")
+                for name, counts in (("OpenAlex", oa), ("Crossref", cr)):
+                    summary.write(f"{name} | {counts['new']} | {counts['updated']} | "
+                                  f"{counts['abs_filled']} | {counts['failures']}\n")
 
     if mode in ("backfill", "all"):
         resume_history(journals, state, int(os.environ.get("HISTORY_BATCHES", HISTORY_BATCHES)))
