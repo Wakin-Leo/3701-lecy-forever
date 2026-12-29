@@ -37,7 +37,7 @@ RATES = {TRANSLATION_MODEL: (1.00, 5.00), MODEL: (0.13, 0)}
 COSTS = ROOT.parent / "work" / "digest-openai-usage.json"
 LOCK = threading.Lock()
 SLOTS = threading.BoundedSemaphore(4)
-LIMIT = 1.50  # combined local budget, including pretranslation
+LIMIT = 1.80  # combined local budget, including pretranslation
 SYNC_SLOTS = threading.BoundedSemaphore(3)
 KEY = None
 
@@ -291,7 +291,7 @@ def pretranslate():
             day = datetime.date.today()
             spent = account(0, True)
             catch_up = spent < background.TARGET
-            goal = background.TARGET if catch_up else background.EXTRA
+            goal = background.TARGET if catch_up else background.CAP
             STATE.pop("translation_error", None)
             STATE.pop("retry_seconds", None)
             STATE.update(queue="active")
@@ -317,6 +317,7 @@ def pretranslate():
 
 def progress():
     return {**STATE, "indexed_titles": len(SEARCH.dois), "target_usd": background.TARGET,
+            "daily_limit": background.CAP,
             "today_usd": account(0, True), "prepared_today": background.counts()}
 
 

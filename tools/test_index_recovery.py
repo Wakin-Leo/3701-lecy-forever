@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fetch
 import crossref_source as crossref
+import history_audit as history
 
 
 def rejected():
@@ -89,6 +90,56 @@ class IndexRecovery(unittest.TestCase):
             for rows in ([], [{"DOI": "10.1234/test"}])]
         self.assertEqual(list(crossref.pages("issn:1234-5678")), [{"DOI": "10.1234/test"}])
         self.assertEqual(self.service.call_count, 2)
+
+    def test_audit_holds_alternate_doi_and_preserves_prior_metadata(self):
+        day = fetch.date(2026, 9, 29)
+        row = {"DOI": "10.1234/paper", "title": ["A research paper"], "ISSN": ["1234-5678"],
+               "type": "journal-article", "author": [{"family": "Chen"}], "abstract": "Example " * 30,
+               "published-online": {"date-parts": [[2005, 5, 12]]}}
+        rows = [row, dict(row, DOI="10.1234/other", title=["A RESEARCH paper!"]),
+                dict(row, DOI="10.1234/part", **{"published-online": {"date-parts": [[2005]]}}),
+                dict(row, DOI="10.1234/brief", abstract="", title=["A book"]),
+                dict(row, DOI="10.1234/known", title=["Corrected"], abstract="New text")]
+        fetch.upsert_works("a", [{"doi":"10.1234/known","t":"Keep", "d":"2005-04-01","abs":""}])
+        lookup = fetch.doi_locations(self.journals)
+        with patch.object(history, "openalex_ids", return_value=set()), patch.object(
+                history, "crossref_rows", return_value=rows):
+            counts, held = history.reconcile(self.journals[0], day, lookup)
+            self.assertEqual((counts["new"], counts["new_cr"], counts["abs_filled"]), (1, 1, 1))
+            self.assertCountEqual(held.values(), ["same_title", "incomplete_date", "short_or_no_abstract"])
+            repeated, _ = history.reconcile(self.journals[0], day, lookup)
+            self.assertEqual((repeated["new"], repeated["updated"]), (0, 0))
+        self.assertEqual(fetch.load_json(self.data / "a/2005.json", [])[1]["t"], "Keep")
+
+    def test_audit_retries_failures_and_restarts_after_30_days(self):
+        day = fetch.date(2026, 12, 29)
+        state, reviews = {}, {}
+        js = [dict(j, issns=["1234-5678"]) for j in self.journals]
+        ok = ({"new":0, "updated":0}, {})
+        with patch.object(history, "reconcile", side_effect=[OSError(), ok, ok, ok]) as check:
+            history.audit(js, state, reviews, 2, day)
+            h = state["history_audit"]
+            self.assertEqual(list(h["completed"]), ["b"])
+            self.assertEqual(list(h["deferred"]), ["a"])
+            history.audit(js, state, reviews, 2, day)
+            self.assertEqual(h["finished"], str(day))
+            self.assertFalse(h["deferred"])
+            history.audit(js, state, reviews, 2, day + fetch.timedelta(days=29))
+            self.assertEqual(check.call_count, 3)
+            history.audit(js, state, reviews, 1, day + fetch.timedelta(days=30))
+            self.assertEqual((h["cycle"], len(h["completed"])), (2, 1))
+
+    def test_crossref_cursor_traversal(self):
+        self.service.side_effect = [
+            io.BytesIO(json.dumps({"message": {"total-results": 1001, "next-cursor": "second",
+                                               "items": [{}]*n}}).encode()) for n in (1000, 1)]
+        self.assertEqual(len(list(crossref.pages("issn:1234-5678", history=True))), 1001)
+        self.assertIn("cursor=second", self.service.call_args.args[0].full_url)
+
+    def test_openalex_duplicate_page_does_not_complete_audit(self):
+        with patch.object(fetch, "http_get", return_value={"meta":{"count":2},
+                        "results":[{"doi":"10.1234/one"}]*2}), self.assertRaises(ValueError):
+            history.openalex_ids({"issns":["1234-5678"]}, fetch.date(2026,1,1))
 
     def test_history_preserves_the_partial_last_day(self):
         rows = [{"publication_date": d} for d in ("2026-06-02", "2026-06-01", "2026-06-01")]

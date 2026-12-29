@@ -58,15 +58,17 @@ class Models(unittest.TestCase):
     def test_translation_model_and_cost(self):
         self.assertEqual(ai.TRANSLATION_MODEL, "gpt-6.1-terra")
         self.assertEqual(ai.RATES[ai.TRANSLATION_MODEL], (1.0, 5.0))
-        self.assertEqual(ai.LIMIT, 1.50)
+        self.assertEqual(ai.LIMIT, 1.80)
+        self.assertEqual(bg.TARGET, .80)
+        self.assertEqual(bg.CAP, 1.20)
 
     def test_ceiling(self):
         with tempfile.TemporaryDirectory() as d, patch.object(ai, "COSTS", Path(d)/"usage.json"):
             self.assertEqual(ai.account(1.25),1.25)
-            self.assertEqual(ai.account(.25),1.5)
+            self.assertEqual(ai.account(.55),1.8)
             with self.assertRaises(OverflowError):
                 ai.account(.001)
-            self.assertEqual(ai.account(0),1.5)
+            self.assertEqual(ai.account(0),1.8)
 
     def test_query_terms_batch_and_cache(self):
         ai.query_vector.cache_clear()
@@ -106,13 +108,14 @@ class Preparation(unittest.TestCase):
         self.assertEqual(ai.account(0), .003)
         self.assertEqual(ai.account(0, True), .003)
         ai.account(.8, True)
+        ai.account(.397, True)
         with self.assertRaises(OverflowError):
-            ai.account(.10, True)
-        ai.account(.69)
+            ai.account(0, True, settle=.001)
+        ai.account(.594)
         with self.assertRaises(OverflowError):
             ai.account(0, True, settle=.01)
-        self.assertEqual(ai.account(0), 1.493)
-        self.assertEqual(ai.account(0, True), .803)
+        self.assertEqual(ai.account(0), 1.794)
+        self.assertEqual(ai.account(0, True), 1.20)
         self.assertAlmostEqual(ai.token_cost(ai.TRANSLATION_MODEL, {"prompt_tokens": 100,
             "prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 20},
             "completion_tokens": 200}), .001067)

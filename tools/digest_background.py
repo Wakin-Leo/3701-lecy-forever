@@ -17,8 +17,7 @@ DB = WORK / "digest-prepared.sqlite3"
 CACHE = WORK / "digest-public"
 PUBLIC = "https://wakin-leo.github.io/3701-lecy-forever/data/"
 TARGET = 0.80
-EXTRA = 0.84  # protect capacity for new arrivals after the daily catch-up
-CAP = 0.90
+CAP = 1.20  # allow useful new arrivals after the daily target, including reservations
 VERSION = "gpt-6.1-terra-zh-v1"
 TITLES = ("逐条翻译英文学术标题为简体中文，保持学术语气、术语准确。每条最多选3个专业术语，"
           "在对应中文后紧跟（英文原词），不集中到句末，不重复标注缩写。仅输出每行一条原序号加英文句点和译文。")

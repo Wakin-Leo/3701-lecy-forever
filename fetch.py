@@ -60,10 +60,10 @@ def http_get(url):
             with urllib.request.urlopen(req, timeout=90) as resp:
                 return json.load(resp)
         except Exception as exc:  # noqa: BLE001
-            if attempt == 4:
+            if attempt == 4 or getattr(exc, "code", 0) in (400, 401, 403, 429):
                 raise
             wait = 2 ** attempt
-            print(f"  retry {attempt + 1} after error: {exc} (wait {wait}s)")
+            print(f"  retry {attempt + 1} after {type(exc).__name__} (wait {wait}s)")
             time.sleep(wait)
 
 
@@ -270,7 +270,7 @@ def doi_locations(journals):
             for w in load_json(path, []) if w.get("doi")}
 
 
-def upsert_works(slug, works, locations=None, stats=None):
+def upsert_works(slug, works, locations=None, stats=None, *, only_fill=False):
     """Keep DOI spelling and original shard stable for notes, URLs and vectors."""
     if locations is None:
         locations = doi_locations([{"slug": slug}])
@@ -298,7 +298,7 @@ def upsert_works(slug, works, locations=None, stats=None):
                     stats["new"] += 1
                 continue
             old = idx[key]
-            supplement = w.get("source") == "crossref"
+            supplement = only_fill or w.get("source") == "crossref"
             updates = {k: v for k, v in w.items()
                        if v and k not in ("doi", "d", "source") and v != old.get(k)
                        and (not supplement or not old.get(k))}
@@ -537,10 +537,12 @@ def file_stamp(path):
         return hashlib.sha256(fh.read()).hexdigest()[:20]
 
 
-def rebuild_manifest(journals):
+def rebuild_manifest(journals, *, refresh_stats=True):
     manifest = {"updated": date.today().isoformat(), "journals": [], "pending_vectors": 0,
                 "embedding_model": EMB_MODEL, "embedding_dim": EMB_DIM}
     until = load_json(os.path.join(DATA, "state.json"), {}).get("backfill_until", {})
+    previous = {} if refresh_stats else {
+        j["slug"]: j for j in load_json(os.path.join(DATA, "index.json"), {}).get("journals", [])}
     for j in journals:
         jdir = os.path.join(DATA, j["slug"])
         years = {}
@@ -556,7 +558,9 @@ def rebuild_manifest(journals):
         entry = dict(j)
         if j["slug"] in until:
             entry["backfill_until"] = until[j["slug"]]
-        for issn in j.get("issns", []):
+        if not refresh_stats and "stats" in previous.get(j["slug"], {}):
+            entry["stats"] = previous[j["slug"]]["stats"]
+        for issn in j.get("issns", []) if refresh_stats else []:
             st = source_stats(issn)
             if st:
                 entry["stats"] = st

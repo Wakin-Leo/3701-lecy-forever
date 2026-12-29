@@ -1,5 +1,6 @@
 """Public Crossref REST client. Match journal ISSNs, never guess a publication day."""
 import html
+import gzip
 import http.client
 import json
 import re
@@ -52,21 +53,28 @@ def normalize(row, start, end):
             "oa": "", "url": "https://doi.org/" + doi, "pdf": "", "k": [], "source": "crossref"}
 
 
-def pages(filters):
+def pages(filters, *, history=False):
     offset = 0
-    while offset < 10000:
-        params = {"filter": filters, "rows": 500, "select": FIELDS}
-        if offset:
+    step = 1000 if history else 500
+    cursor = "*"
+    while offset < (1000000 if history else 10000):
+        params = {"filter": filters, "rows": step, "select": FIELDS}
+        if history:
+            params["cursor"] = cursor
+        elif offset:
             params["offset"] = offset
         request = urllib.request.Request(BASE + "?" + urllib.parse.urlencode(params),
-                                         headers={"User-Agent": AGENT})
+                                         headers={"User-Agent": AGENT, "Accept-Encoding": "gzip"})
         for attempt in range(3):
             time.sleep(1.1 * (2 ** attempt))
             try:
                 with urllib.request.urlopen(request, timeout=30) as response:
-                    message = json.load(response)["message"]
+                    data = response.read()
+                    if getattr(response, "headers", {}).get("Content-Encoding") == "gzip":
+                        data = gzip.decompress(data)
+                    message = json.loads(data)["message"]
                 rows = message["items"]
-                if len(rows) < min(500, message["total-results"] - offset):
+                if len(rows) < min(step, message["total-results"] - offset):
                     raise ValueError("Incomplete Crossref page")
                 break
             except urllib.error.HTTPError as exc:
@@ -81,6 +89,10 @@ def pages(filters):
         offset += len(rows)
         if offset >= message["total-results"]:
             return
+        if history:
+            cursor = message["next-cursor"]
+            if not cursor:
+                raise ValueError("Missing Crossref cursor")
     raise ValueError("Narrow Crossref window")
 
 

@@ -1,0 +1,54 @@
+name: history-audit
+
+on:
+  schedule:
+    # Beijing 00:47 and 12:47, separate from the recent collection.
+    - cron: "47 4,16 * * *"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Continue through all remaining journals in this cycle"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: digest
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Recheck both sources and publish after every four journals
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          FULL: ${{ inputs.full }}
+        run: |
+          git config user.name "digest-bot"
+          git config user.email "digest-bot@users.noreply.github.com"
+          batches=1
+          if [ "$FULL" = "true" ]; then
+            batches=$(python -c 'import json, math; print(math.ceil(len(json.load(open("journals.json"))["journals"])/4))')
+          fi
+          for i in $(seq 1 "$batches"); do
+            git pull --ff-only origin main
+            python -B history_audit.py
+            git add data
+            if git diff --cached --quiet; then break; fi
+            git commit -m "data: reconcile journal history $(date -u +%F) batch $i"
+            git fetch origin main
+            git rebase origin/main
+            git push origin HEAD:main
+            python -c 'import json,sys; sys.exit(int(json.load(open("data/index.json"))["pending_vectors"] != 0))'
+            if python -c 'import json,sys; h=json.load(open("data/state.json"))["history_audit"]; sys.exit(0 if h.get("finished") or h.get("quota_stop") else 1)'; then break; fi
+          done
