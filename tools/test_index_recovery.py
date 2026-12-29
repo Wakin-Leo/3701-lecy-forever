@@ -91,6 +91,13 @@ class IndexRecovery(unittest.TestCase):
         self.assertEqual(list(crossref.pages("issn:1234-5678")), [{"DOI": "10.1234/test"}])
         self.assertEqual(self.service.call_count, 2)
 
+    def test_archival_print_date_before_digitisation(self):
+        for parts, expected in [([1946,2], "1946-02"), ([1971], "1971"),
+                                ([1974, 3, 1], "1974-03-01"), ([2014,5], "2013-09-02"),
+                                ([2013,9], "2013-09-02"), ([1952,14], "2013-09-02")]:
+            row = {"published-print": {"date-parts":[parts]}}
+            self.assertEqual(history.archival_date(row, "2013-09-02"), expected)
+
     def test_full_audit_writes_progress_metadata_and_index(self):
         j = dict(self.journals[0], issns=["1234-5678"])
         fetch.save_json(str(self.data.parent / "journals.json"), {"journals":[j]})

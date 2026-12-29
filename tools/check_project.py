@@ -29,6 +29,13 @@ EXPECTED_DIM = 1024  # int8 bytes, matching fetch.py and the browser decoder
 EXPECTED_MODEL = "text-embedding-3-large"
 
 
+def publication_date(value):
+    """A historical source may give a year or a year and month only."""
+    if isinstance(value, str) and re.fullmatch(r"[1-9]\d{3}(?:-(?:0[1-9]|1[0-2]))?", value):
+        return True
+    return iso_date(value)
+
+
 def iso_date(value):
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         return False
@@ -208,7 +215,7 @@ class Audit:
                         counts["invalid_title_shapes"] += 1
                     elif not title.strip():
                         counts["empty_titles"] += 1
-                    if not iso_date(published):
+                    if not publication_date(published):
                         counts["invalid_dates"] += 1
                     elif published[:4] != year:
                         counts["date_shard_year_mismatches"] += 1
@@ -351,7 +358,7 @@ class Audit:
                         missing_references += 1
                     errors += int(not isinstance(item.get("t"), str))
                     errors += int(not string_list(item.get("a")))
-                    errors += int(not iso_date(item.get("d")))
+                    errors += int(not publication_date(item.get("d")))
                 fields = {"favorites": ("cat", "ts"), "highlights": ("text", "ts"),
                           "diary": ("text", "ts"), "anniversaries": ("name",),
                           "works": ("id", "type", "ts")}[name]

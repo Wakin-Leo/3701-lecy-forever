@@ -80,6 +80,21 @@ def crossref_rows(journal):
             yield row
 
 
+def archival_date(raw, online):
+    """Keep original print precision if a historical issue was digitized later."""
+    parts = ((raw.get("published-print") or {}).get("date-parts") or [[]])[0]
+    if not parts or len(parts) > 3:
+        return online
+    try:
+        first = date(*list(parts) + [1] * (3 - len(parts)))
+    except (ValueError, TypeError):
+        return online
+    value = first.isoformat()[:{1: 4, 2: 7, 3: 10}[len(parts)]]
+    if value < online[:len(value)] and first.year >= 1500:
+        return value
+    return online
+
+
 def reconcile(journal, until, locations):
     slug = journal["slug"]
     existing = {w["doi"].casefold(): w for path in Path(fetch.DATA, slug).glob("????.json")
@@ -113,6 +128,10 @@ def reconcile(journal, until, locations):
             if not existing[key].get("t") or w.get("abs"):
                 updates[key] = w
         else:
+            original = archival_date(raw, w["d"])
+            if original != w["d"]:
+                w["online_date"] = w["d"]
+                w["d"] = original
             candidates[key] = w
     for key, w in oa.items():
         if not w["d"] or date.fromisoformat(w["d"]) > until:
@@ -124,7 +143,7 @@ def reconcile(journal, until, locations):
             continue
         if key in candidates:
             for field, val in candidates[key].items():
-                if field != "source" and val and not w.get(field):
+                if field not in ("source", "online_date") and val and not w.get(field):
                     w[field] = val
         candidates[key] = w
     accepted = []
